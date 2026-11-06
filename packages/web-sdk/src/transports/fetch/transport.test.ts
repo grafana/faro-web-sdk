@@ -44,9 +44,12 @@ const item: TransportItem<LogEvent> = {
   meta: {},
 };
 
-const response = (status: number, retryAfter?: string): TestResponse => ({
+const response = (status: number, retryAfter?: string, replayStatus?: string): TestResponse => ({
   status,
-  headers: { get: (name) => (name === 'Retry-After' ? retryAfter : undefined) },
+  headers: {
+    get: (name) =>
+      name === 'Retry-After' ? retryAfter : name.toLowerCase() === 'x-faro-replay-status' ? replayStatus : undefined,
+  },
   text: async () => undefined,
 });
 
@@ -98,6 +101,82 @@ describe('reliable FetchTransport', () => {
       (first.headers as Record<string, string>)['Idempotency-Key']
     );
     expect(internalLogger.error).not.toHaveBeenCalled();
+  });
+
+  it('signals a replay limit only for replay items in successful responses', async () => {
+    const replayItem = {
+      ...item,
+      type: TransportItemType.EVENT,
+      payload: { name: 'faro.session_recording.event', timestamp: new Date(0).toISOString() },
+    };
+    const { transport } = createTransport();
+    const listener = jest.fn();
+    transport.addReplayLimitListener(listener);
+    fetchMock.mockResolvedValueOnce(response(400, undefined, 'limited'));
+    await transport.send([replayItem]);
+    expect(listener).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(response(202, undefined, ' limited '));
+    await transport.send([replayItem]);
+    expect(listener).toHaveBeenCalledTimes(1);
+    fetchMock.mockResolvedValueOnce(response(202));
+    await transport.send([replayItem]);
+    expect(listener).toHaveBeenCalledTimes(1);
+    fetchMock.mockResolvedValueOnce(response(202, undefined, 'limited'));
+    await transport.send([replayItem, item]);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it('notifies replay-limit listeners after releasing its delivery slot', async () => {
+    const replayItem = {
+      ...item,
+      type: TransportItemType.EVENT,
+      payload: { name: 'faro.session_recording.event', timestamp: new Date(0).toISOString() },
+    };
+    const limitEvent = {
+      ...replayItem,
+      payload: { name: 'faro.session_recording.limited', timestamp: new Date(0).toISOString() },
+    };
+    const { transport, internalLogger } = createTransport({ bufferSize: 1 });
+    let notificationSending: Promise<void> | undefined;
+    const listener = jest.fn(() => {
+      notificationSending = transport.send([limitEvent]);
+    });
+    transport.addReplayLimitListener(listener);
+    fetchMock.mockResolvedValueOnce(response(202, undefined, 'limited')).mockResolvedValueOnce(response(202));
+
+    await transport.send([replayItem]);
+    await notificationSending;
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(internalLogger.error).not.toHaveBeenCalledWith(
+      expect.any(String),
+      'Permanent delivery failure',
+      expect.objectContaining({ error: 'Reliable delivery queue is full' })
+    );
+  });
+
+  it('ignores a limit response that arrives in a different UTC month from its request', async () => {
+    jest.setSystemTime(new Date('2026-01-31T23:59:59Z'));
+    let resolveResponse: ((value: TestResponse) => void) | undefined;
+    const replayItem = {
+      ...item,
+      type: TransportItemType.EVENT,
+      payload: { name: 'faro.session_recording.event', timestamp: new Date(0).toISOString() },
+    };
+    const { transport } = createTransport();
+    const listener = jest.fn();
+    transport.addReplayLimitListener(listener);
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => (resolveResponse = resolve)));
+
+    const sending = transport.send([replayItem]);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    jest.setSystemTime(new Date('2026-02-01T00:00:01Z'));
+    resolveResponse!(response(202, undefined, 'limited'));
+    await sending;
+
+    expect(listener).not.toHaveBeenCalled();
   });
 
   it('uses different idempotency keys for distinct batches', async () => {

@@ -11,7 +11,7 @@ export interface DeliveryFailure {
 }
 
 export type AttemptOutcome =
-  | { kind: 'success'; attemptsMade: number }
+  | { kind: 'success'; attemptsMade: number; replayLimited?: boolean }
   | { kind: 'retry'; failure: DeliveryFailure; attemptsMade: number; retryAfterMs?: number }
   | { kind: 'terminal'; failure: DeliveryFailure; attemptsMade: number };
 
@@ -19,6 +19,7 @@ export interface DeliveryOutcome {
   kind: 'success' | 'terminal';
   attempts: number;
   elapsedTimeMs: number;
+  replayLimited?: boolean;
   failure?: DeliveryFailure;
   reason?: 'retries-exhausted' | 'retry-after-too-long';
 }
@@ -105,7 +106,12 @@ export class ReliableDeliveryQueue {
           attempts += outcome.attemptsMade;
 
           if (outcome.kind === 'success') {
-            return { kind: 'success', attempts, elapsedTimeMs: this.options.getNow() - startedAt };
+            return {
+              kind: 'success',
+              attempts,
+              elapsedTimeMs: this.options.getNow() - startedAt,
+              replayLimited: outcome.replayLimited,
+            };
           }
           failure = outcome.failure;
           if (outcome.kind === 'terminal' || this.unloading) {
@@ -151,6 +157,7 @@ export class ReliableDeliveryQueue {
               attempts,
               elapsedTimeMs: this.options.getNow() - startedAt,
               failure: flushOutcome.kind === 'success' ? undefined : flushOutcome.failure,
+              replayLimited: flushOutcome.kind === 'success' ? flushOutcome.replayLimited : undefined,
             };
           }
         }
