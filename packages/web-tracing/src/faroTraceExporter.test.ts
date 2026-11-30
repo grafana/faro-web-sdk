@@ -72,4 +72,43 @@ describe('FaroTraceExporter payload compatibility', () => {
     expect(pushEvent).not.toHaveBeenCalled();
     expect(callback).toHaveBeenCalledWith({ code: ExportResultCode.SUCCESS });
   });
+
+  it('serializes nested object attributes as kvlistValue', () => {
+    const pushTraces = jest.fn();
+    const pushEvent = jest.fn();
+    const callback = jest.fn();
+    const api = { pushTraces, pushEvent } as unknown as API;
+
+    const spanWithNestedAttribute: ReadableSpan = {
+      ...span,
+      attributes: {
+        ...span.attributes,
+        meta: { region: 'us-east-1', retries: 2, nested: { ok: true } },
+      },
+    };
+
+    new FaroTraceExporter({ api }).export([spanWithNestedAttribute], callback);
+
+    const exportedSpan = pushTraces.mock.calls[0]?.[0]?.resourceSpans?.[0]?.scopeSpans?.[0]?.spans?.[0];
+    expect(exportedSpan?.attributes).toContainEqual({
+      key: 'meta',
+      value: {
+        kvlistValue: {
+          values: [
+            { key: 'region', value: { stringValue: 'us-east-1' } },
+            { key: 'retries', value: { intValue: 2 } },
+            {
+              key: 'nested',
+              value: {
+                kvlistValue: {
+                  values: [{ key: 'ok', value: { boolValue: true } }],
+                },
+              },
+            },
+          ],
+        },
+      },
+    });
+    expect(callback).toHaveBeenCalledWith({ code: ExportResultCode.SUCCESS });
+  });
 });
