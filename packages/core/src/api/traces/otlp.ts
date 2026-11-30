@@ -22,11 +22,11 @@ export interface ISpan {
   startTimeUnixNano: Fixed64;
   endTimeUnixNano: Fixed64;
   attributes: IKeyValue[];
-  droppedAttributesCount: number;
-  events: IEvent[];
-  droppedEventsCount: number;
-  links: ILink[];
-  droppedLinksCount: number;
+  droppedAttributesCount?: number;
+  events?: IEvent[];
+  droppedEventsCount?: number;
+  links?: ILink[];
+  droppedLinksCount?: number;
   status: IStatus;
   flags?: number;
 }
@@ -53,7 +53,7 @@ export interface IEvent {
   timeUnixNano: Fixed64;
   name: string;
   attributes: IKeyValue[];
-  droppedAttributesCount: number;
+  droppedAttributesCount?: number;
 }
 
 export interface ILink {
@@ -61,13 +61,13 @@ export interface ILink {
   spanId: string | Uint8Array;
   traceState?: string;
   attributes: IKeyValue[];
-  droppedAttributesCount: number;
+  droppedAttributesCount?: number;
   flags?: number;
 }
 
 export interface Resource {
   attributes: IKeyValue[];
-  droppedAttributesCount: number;
+  droppedAttributesCount?: number;
   schemaUrl?: string;
 }
 
