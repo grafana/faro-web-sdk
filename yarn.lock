@@ -737,7 +737,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@grafana/faro-core@workspace:packages/core"
   dependencies:
-    "@opentelemetry/api": "npm:^1.10.0"
+    "@opentelemetry/api": "npm:~1.10.0"
     "@types/node": "npm:24.19.2"
   languageName: unknown
   linkType: soft
@@ -840,7 +840,7 @@ __metadata:
   resolution: "@grafana/faro-web-tracing@workspace:packages/web-tracing"
   dependencies:
     "@grafana/faro-web-sdk": "npm:^2.16.0"
-    "@opentelemetry/api": "npm:^1.10.0"
+    "@opentelemetry/api": "npm:~1.10.0"
     "@opentelemetry/core": "npm:^3.0.0"
     "@opentelemetry/instrumentation": "npm:^0.300.0"
     "@opentelemetry/instrumentation-fetch": "npm:^0.300.0"
@@ -2096,7 +2096,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@opentelemetry/api@npm:^1.10.0":
+"@opentelemetry/api@npm:~1.10.0":
   version: 1.10.0
   resolution: "@opentelemetry/api@npm:1.10.0"
   checksum: 10c0/c666f89d882e2e3ea3780b4e419de3ba7e00a80bf334269c3c8507a5e2b4e453e2bc8368f6230f894d789b206c14dde313ea6f51fa7bc629f0eff8480b5d356b
