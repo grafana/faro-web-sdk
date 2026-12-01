@@ -22,8 +22,9 @@ describe('FaroXhrInstrumentation', () => {
       shutdown: () => Promise.resolve(),
     };
 
-    instrumentation = new FaroXhrInstrumentation();
+    instrumentation = new FaroXhrInstrumentation({ enabled: false });
     instrumentation.setTracerProvider(new TracerProvider({ spanProcessors: [spanProcessor] }));
+    instrumentation.enable();
   });
 
   afterEach(() => {
