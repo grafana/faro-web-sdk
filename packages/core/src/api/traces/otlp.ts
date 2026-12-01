@@ -44,7 +44,7 @@ export type ESpanKindType = (typeof ESpanKind)[keyof typeof ESpanKind];
 
 export interface IStatus {
   message?: string;
-  code: number;
+  code?: EStatusCode;
 }
 
 export type EStatusCode = 0 | 1 | 2;

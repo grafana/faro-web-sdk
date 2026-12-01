@@ -371,7 +371,9 @@ const provider = new TracerProvider({
 
 trace.setGlobalTracerProvider(provider);
 propagation.setGlobalPropagator(new W3CTraceContextPropagator());
-context.setGlobalContextManager(new ZoneContextManager().enable());
+const contextManager = new ZoneContextManager();
+contextManager.enable();
+context.setGlobalContextManager(contextManager);
 
 const ignoreUrls = [COLLECTOR_URL];
 
