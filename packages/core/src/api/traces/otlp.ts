@@ -17,7 +17,7 @@ export interface ISpan {
   traceState?: string | null;
   parentSpanId?: string | Uint8Array;
   name: string;
-  kind: ESpanKind;
+  kind: ESpanKindType;
   startTimeUnixNano: Fixed64;
   endTimeUnixNano: Fixed64;
   attributes: IKeyValue[];
@@ -39,7 +39,7 @@ export enum ESpanKind {
   SPAN_KIND_CONSUMER = 5,
 }
 
-export type ESpanKindType = ESpanKind;
+export type ESpanKindType = 0 | 1 | 2 | 3 | 4 | 5;
 
 export interface IStatus {
   message?: string;
