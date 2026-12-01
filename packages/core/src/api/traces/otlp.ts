@@ -17,34 +17,33 @@ export interface ISpan {
   traceState?: string | null;
   parentSpanId?: string | Uint8Array;
   name: string;
-  // Accept inferred numeric values, as the former enum fields did.
-  kind: number;
+  kind: ESpanKind;
   startTimeUnixNano: Fixed64;
   endTimeUnixNano: Fixed64;
   attributes: IKeyValue[];
-  droppedAttributesCount?: number;
-  events?: IEvent[];
-  droppedEventsCount?: number;
-  links?: ILink[];
-  droppedLinksCount?: number;
+  droppedAttributesCount: number;
+  events: IEvent[];
+  droppedEventsCount: number;
+  links: ILink[];
+  droppedLinksCount: number;
   status: IStatus;
   flags?: number;
 }
 
-export const ESpanKind = {
-  SPAN_KIND_UNSPECIFIED: 0,
-  SPAN_KIND_INTERNAL: 1,
-  SPAN_KIND_SERVER: 2,
-  SPAN_KIND_CLIENT: 3,
-  SPAN_KIND_PRODUCER: 4,
-  SPAN_KIND_CONSUMER: 5,
-} as const;
+export enum ESpanKind {
+  SPAN_KIND_UNSPECIFIED = 0,
+  SPAN_KIND_INTERNAL = 1,
+  SPAN_KIND_SERVER = 2,
+  SPAN_KIND_CLIENT = 3,
+  SPAN_KIND_PRODUCER = 4,
+  SPAN_KIND_CONSUMER = 5,
+}
 
-export type ESpanKindType = (typeof ESpanKind)[keyof typeof ESpanKind];
+export type ESpanKindType = ESpanKind;
 
 export interface IStatus {
   message?: string;
-  code?: EStatusCode;
+  code: EStatusCode;
 }
 
 export type EStatusCode = 0 | 1 | 2;
@@ -53,7 +52,7 @@ export interface IEvent {
   timeUnixNano: Fixed64;
   name: string;
   attributes: IKeyValue[];
-  droppedAttributesCount?: number;
+  droppedAttributesCount: number;
 }
 
 export interface ILink {
@@ -61,13 +60,13 @@ export interface ILink {
   spanId: string | Uint8Array;
   traceState?: string;
   attributes: IKeyValue[];
-  droppedAttributesCount?: number;
+  droppedAttributesCount: number;
   flags?: number;
 }
 
 export interface Resource {
   attributes: IKeyValue[];
-  droppedAttributesCount?: number;
+  droppedAttributesCount: number;
   schemaUrl?: string;
 }
 
