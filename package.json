@@ -1,6 +1,6 @@
 {
   "name": "faro-web-sdk",
-  "version": "2.13.0",
+  "version": "2.16.0",
   "description": "Monorepo for Faro Web SDK",
   "license": "Apache-2.0",
   "author": "Grafana Labs",
@@ -89,7 +89,7 @@
   "packageManager": "yarn@4.18.1",
   "resolutions": {
     "tough-cookie": "^6.0.0",
-    "cross-spawn": "^7.0.0",
+    "cross-spawn": "^7.1.0",
     "jsdom@npm:^26.1.0": "patch:jsdom@npm%3A26.1.0#~/.yarn/patches/jsdom-npm-26.1.0-3857255f02.patch",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -107,6 +107,14 @@
     "pacote@npm:21.0.1": "22.0.0",
     "js-yaml@npm:^4.1.0": "5.5.0",
     "postcss": "^8.5.18",
+    "minimatch@npm:^10.0.3": "^11.0.9",
+    "minimatch@npm:^10.2.2": "^11.0.9",
+    "minimatch@npm:^10.2.4": "^11.0.9",
+    "minimatch@npm:^10.2.5": "^11.0.9",
+    "minimatch@npm:^10.2.6": "^11.0.9",
+    "minimatch@npm:~10.2.5": "^11.0.9",
+    "minimatch@npm:10.2.6": "^11.0.9",
+    "glob@npm:^10.4.1": "^14.0.6",
     "shell-quote": "^1.10.0",
     "handlebars": "^4.7.10",
     "source-map-js": "^1.2.2",
@@ -119,6 +127,10 @@
     "brace-expansion@npm:^5.0.5": "^5.0.9",
     "brace-expansion@npm:5.0.6": "5.0.12",
     "brace-expansion@npm:5.0.8": "5.0.12",
-    "brace-expansion@npm:5.0.9": "5.0.12"
+    "brace-expansion@npm:5.0.9": "5.0.12",
+    "undici@npm:7.29.0": "8.12.4",
+    "glob@npm:^13.0.0": "14.0.6",
+    "glob@npm:^13.0.3": "14.0.6",
+    "glob@npm:^13.0.6": "14.0.6"
   }
 }
