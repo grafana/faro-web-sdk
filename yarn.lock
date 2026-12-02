@@ -733,7 +733,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@grafana/faro-core@npm:^2.15.0, @grafana/faro-core@workspace:packages/core":
+"@grafana/faro-core@npm:^2.16.0, @grafana/faro-core@workspace:packages/core":
   version: 0.0.0-use.local
   resolution: "@grafana/faro-core@workspace:packages/core"
   dependencies:
@@ -743,22 +743,22 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@grafana/faro-instrumentation-replay@npm:^2.15.0, @grafana/faro-instrumentation-replay@workspace:packages/instrumentation-replay":
+"@grafana/faro-instrumentation-replay@npm:^2.16.0, @grafana/faro-instrumentation-replay@workspace:packages/instrumentation-replay":
   version: 0.0.0-use.local
   resolution: "@grafana/faro-instrumentation-replay@workspace:packages/instrumentation-replay"
   dependencies:
-    "@grafana/faro-core": "npm:^2.15.0"
+    "@grafana/faro-core": "npm:^2.16.0"
     "@grafana/rrweb": "npm:2.0.0-grafana.3"
     "@grafana/rrweb-types": "npm:2.0.0-grafana.3"
   languageName: unknown
   linkType: soft
 
-"@grafana/faro-react@npm:^2.15.0, @grafana/faro-react@workspace:packages/react":
+"@grafana/faro-react@npm:^2.16.0, @grafana/faro-react@workspace:packages/react":
   version: 0.0.0-use.local
   resolution: "@grafana/faro-react@workspace:packages/react"
   dependencies:
-    "@grafana/faro-web-sdk": "npm:^2.15.0"
-    "@grafana/faro-web-tracing": "npm:^2.15.0"
+    "@grafana/faro-web-sdk": "npm:^2.16.0"
+    "@grafana/faro-web-tracing": "npm:^2.16.0"
     "@testing-library/dom": "npm:10.4.2"
     "@testing-library/jest-dom": "npm:7.0.1"
     "@testing-library/react": "npm:16.3.3"
@@ -773,10 +773,10 @@ __metadata:
     react-18: "npm:react@18.3.1"
     react-dom: "npm:19.3.1"
     react-dom-18: "npm:react-dom@18.3.1"
-    react-router: "npm:7.18.4"
+    react-router: "npm:7.18.5"
     react-router-dom-v5: "npm:react-router-dom@5.3.4"
     react-router-v6: "npm:react-router@6.30.4"
-    react-router-v8: "npm:react-router@8.4.0"
+    react-router-v8: "npm:react-router@8.5.1"
     semver: "npm:7.8.5"
   peerDependencies:
     react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
@@ -797,12 +797,12 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@grafana/faro-smoke-harness@workspace:e2e/smoke"
   dependencies:
-    "@grafana/faro-core": "npm:^2.15.0"
-    "@grafana/faro-instrumentation-replay": "npm:^2.15.0"
-    "@grafana/faro-react": "npm:^2.15.0"
-    "@grafana/faro-transport-otlp-http": "npm:^2.15.0"
-    "@grafana/faro-web-sdk": "npm:^2.15.0"
-    "@grafana/faro-web-tracing": "npm:^2.15.0"
+    "@grafana/faro-core": "npm:^2.16.0"
+    "@grafana/faro-instrumentation-replay": "npm:^2.16.0"
+    "@grafana/faro-react": "npm:^2.16.0"
+    "@grafana/faro-transport-otlp-http": "npm:^2.16.0"
+    "@grafana/faro-web-sdk": "npm:^2.16.0"
+    "@grafana/faro-web-tracing": "npm:^2.16.0"
     "@playwright/test": "npm:1.64.1"
     "@types/react": "npm:19.3.0"
     "@types/react-dom": "npm:19.3.0"
@@ -814,21 +814,21 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@grafana/faro-transport-otlp-http@npm:^2.15.0, @grafana/faro-transport-otlp-http@workspace:experimental/transport-otlp-http":
+"@grafana/faro-transport-otlp-http@npm:^2.16.0, @grafana/faro-transport-otlp-http@workspace:experimental/transport-otlp-http":
   version: 0.0.0-use.local
   resolution: "@grafana/faro-transport-otlp-http@workspace:experimental/transport-otlp-http"
   dependencies:
-    "@grafana/faro-core": "npm:^2.15.0"
+    "@grafana/faro-core": "npm:^2.16.0"
     "@opentelemetry/otlp-transformer": "npm:^0.223.0"
     "@opentelemetry/semantic-conventions": "npm:^1.28.0"
   languageName: unknown
   linkType: soft
 
-"@grafana/faro-web-sdk@npm:^2.15.0, @grafana/faro-web-sdk@workspace:packages/web-sdk":
+"@grafana/faro-web-sdk@npm:^2.16.0, @grafana/faro-web-sdk@workspace:packages/web-sdk":
   version: 0.0.0-use.local
   resolution: "@grafana/faro-web-sdk@workspace:packages/web-sdk"
   dependencies:
-    "@grafana/faro-core": "npm:^2.15.0"
+    "@grafana/faro-core": "npm:^2.16.0"
     "@types/node": "npm:24.19.2"
     "@types/ua-parser-js": "npm:0.7.39"
     ua-parser-js: "npm:1.0.41"
@@ -837,11 +837,11 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@grafana/faro-web-tracing@npm:^2.15.0, @grafana/faro-web-tracing@workspace:packages/web-tracing":
+"@grafana/faro-web-tracing@npm:^2.16.0, @grafana/faro-web-tracing@workspace:packages/web-tracing":
   version: 0.0.0-use.local
   resolution: "@grafana/faro-web-tracing@workspace:packages/web-tracing"
   dependencies:
-    "@grafana/faro-web-sdk": "npm:^2.15.0"
+    "@grafana/faro-web-sdk": "npm:^2.16.0"
     "@opentelemetry/api": "npm:^1.9.0"
     "@opentelemetry/core": "npm:^2.0.0"
     "@opentelemetry/exporter-trace-otlp-http": "npm:^0.223.0"
@@ -4960,14 +4960,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"cross-spawn@npm:^7.0.0":
-  version: 7.0.6
-  resolution: "cross-spawn@npm:7.0.6"
+"cross-spawn@npm:^7.1.0":
+  version: 7.1.2
+  resolution: "cross-spawn@npm:7.1.2"
   dependencies:
     path-key: "npm:^3.1.0"
     shebang-command: "npm:^2.0.0"
     which: "npm:^2.0.1"
-  checksum: 10c0/053ea8b2135caff68a9e81470e845613e374e7309a47731e81639de3eaeb90c3d01af0e0b44d2ab9d50b43467223b88567dfeb3262db942dc063b9976718ffc1
+  checksum: 10c0/cecdc14aceff68436dd7472d0a64dc26c7e60bdd976089380c0ec2fccb8fe6ac31a9c4832f573f28b4b6e4c8c091baae8ea93ce4254ad26934b590cad26680d1
   languageName: node
   linkType: hard
 
@@ -6618,18 +6618,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"glob@npm:14.0.2":
-  version: 14.0.2
-  resolution: "glob@npm:14.0.2"
-  dependencies:
-    minimatch: "npm:^11.0.0"
-    minipass: "npm:^7.1.3"
-    path-scurry: "npm:^3.0.0"
-  checksum: 10c0/30e6d02930d281d1879048ac4631648491aa5e60d84fe4195b048f88545f341766a3e2ab05d0a9d59457bd8905720925d20a0491654feeb7fc68568177e8d8e4
-  languageName: node
-  linkType: hard
-
-"glob@npm:^14.0.6":
+"glob@npm:14.0.6, glob@npm:^14.0.6":
   version: 14.0.6
   resolution: "glob@npm:14.0.6"
   dependencies:
@@ -9201,16 +9190,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"minimatch@npm:^11.0.0":
-  version: 11.0.5
-  resolution: "minimatch@npm:11.0.5"
-  dependencies:
-    "@isaacs/nonrecursive-glob-match": "npm:^1.1.0"
-    brace-expansion: "npm:^5.0.12"
-  checksum: 10c0/398cbb80d0faf4d9714d62b9d8a55af4df27d885144317416a6efc1c673705210cbc9b17d263b368b19a91749df9b4769a18fafd5e88eb43326f502267145fc0
-  languageName: node
-  linkType: hard
-
 "minimatch@npm:^11.0.5, minimatch@npm:^11.0.9":
   version: 11.0.9
   resolution: "minimatch@npm:11.0.9"
@@ -10634,19 +10613,25 @@ __metadata:
   languageName: node
   linkType: hard
 
-"react-router-v8@npm:react-router@8.4.0":
-  version: 8.4.0
-  resolution: "react-router@npm:8.4.0"
+"react-router-v8@npm:react-router@8.5.1":
+  version: 8.5.1
+  resolution: "react-router@npm:8.5.1"
   dependencies:
     "@remix-run/route-pattern": "npm:^0.22.1"
     cookie-es: "npm:^3.1.1"
   peerDependencies:
+    "@types/react": ">=19.2.0"
+    "@types/react-dom": ">=19.2.0"
     react: ">=19.2.7"
     react-dom: ">=19.2.7"
   peerDependenciesMeta:
+    "@types/react":
+      optional: true
+    "@types/react-dom":
+      optional: true
     react-dom:
       optional: true
-  checksum: 10c0/37ad46ed19aad7fcb6432fcc65b0817ac90898f6bb8cfaa406c151767fd59f56ee1f5ab56cdf90468ec03a7952e42f0494372b226fdad8fb316854ef04c5d9be
+  checksum: 10c0/07503a26d5c5669d84d044e59e3a7f97dad36946dbb9ade14f243f187096bc12cea5bf7401f8681c602d9100238cef752bd3d0e6a742e1c0794e2abd20662368
   languageName: node
   linkType: hard
 
@@ -10669,9 +10654,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"react-router@npm:7.18.4":
-  version: 7.18.4
-  resolution: "react-router@npm:7.18.4"
+"react-router@npm:7.18.5":
+  version: 7.18.5
+  resolution: "react-router@npm:7.18.5"
   dependencies:
     cookie: "npm:^1.0.1"
     set-cookie-parser: "npm:^2.6.0"
@@ -10681,7 +10666,7 @@ __metadata:
   peerDependenciesMeta:
     react-dom:
       optional: true
-  checksum: 10c0/352d103f9d738c7bf56cbb135c0d3d44e6325d15e360f58b6e844c1f5f8cbcd4ccb2de347f14e53984683fc237505a045633e9cb92c5457a1162dae054e08a32
+  checksum: 10c0/dbed9b4d0019873615028e2fe7bf7782ab4f41d9f287595b9a82f4a6d619dc5d3b88449fb3e717282f9f558312f29f88325372a7bb67355472703291607f9280
   languageName: node
   linkType: hard
 
