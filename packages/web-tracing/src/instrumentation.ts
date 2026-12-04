@@ -286,10 +286,15 @@ export class TracingInstrumentation extends BaseInstrumentation {
 
   initialize(): void {
     const options = this.options;
-    const modeSelection = selectTracingMode(options.mode);
+    const routingOptions = options.routing && typeof options.routing === 'object' ? options.routing : undefined;
+    const requestedMode =
+      typeof routingOptions?.enabled === 'boolean' ? (routingOptions.enabled ? 'routing' : 'legacy') : undefined;
+    const modeSelection = selectTracingMode(requestedMode);
 
-    if (modeSelection.invalidRequestedMode) {
-      this.logWarn('Invalid tracing mode; the value will be treated as omitted.');
+    if (options.routing !== undefined && (!routingOptions || typeof routingOptions.enabled !== 'boolean')) {
+      this.logWarn(
+        'Invalid routing configuration; routing.enabled must be a boolean and routing settings will be ignored.'
+      );
     }
 
     if (modeSelection.incompatibleRegistry) {
@@ -305,8 +310,13 @@ export class TracingInstrumentation extends BaseInstrumentation {
       return;
     }
 
-    if (options.fallback !== undefined && typeof options.fallback !== 'boolean') {
-      this.logWarn('Invalid fallback option; only a boolean is supported and the value will be ignored.');
+    if (
+      routingOptions?.fallbackForUnmatchedSpans !== undefined &&
+      typeof routingOptions.fallbackForUnmatchedSpans !== 'boolean'
+    ) {
+      this.logWarn(
+        'Invalid routing.fallbackForUnmatchedSpans option; only a boolean is supported and the value will be ignored.'
+      );
     }
 
     if (modeSelection.conflictingRequestedMode) {
@@ -328,11 +338,12 @@ export class TracingInstrumentation extends BaseInstrumentation {
       return;
     }
 
-    if (modeSelection.mode === 'legacy' && ('apiUrlMatchers' in options || 'pageRouteMatchers' in options)) {
-      this.logWarn('URL matcher fields are only supported in routing mode and will be ignored.');
-    }
-    if (modeSelection.mode === 'legacy' && 'fallback' in options) {
-      this.logWarn('The fallback option is only supported in routing mode and will be ignored.');
+    if (
+      modeSelection.mode === 'legacy' &&
+      routingOptions &&
+      Object.keys(routingOptions).some((key) => key !== 'enabled')
+    ) {
+      this.logWarn('Routing settings are only supported when routing.enabled is true and will be ignored.');
     }
 
     if (modeSelection.mode === 'routing') {
@@ -345,7 +356,10 @@ export class TracingInstrumentation extends BaseInstrumentation {
 
   private initializeRouting(options: TracingInstrumentationOptions): void {
     let registrationId: number | undefined;
-    const drainTimeoutMs = normalizeTracingDrainTimeoutMs(options.drainTimeoutMs, (message) => this.logWarn(message));
+    const routingOptions = options.routing;
+    const drainTimeoutMs = normalizeTracingDrainTimeoutMs(routingOptions?.drainTimeoutMs, (message) =>
+      this.logWarn(message)
+    );
     const lifecycle = new TracingLifecycle(drainTimeoutMs, () => {
       if (registrationId !== undefined) {
         removeTracingRegistration(registrationId);
@@ -362,17 +376,17 @@ export class TracingInstrumentation extends BaseInstrumentation {
       isolate: this.config.isolate,
       configuration: {
         apiUrlMatchers: normalizeUrlMatchers(
-          options.apiUrlMatchers,
+          routingOptions?.apiUrlMatchers,
           (message) => this.logWarn(message),
           apiMatcherBaseUrl
         ),
         pageRouteMatchers: normalizeUrlMatchers(
-          options.pageRouteMatchers,
+          routingOptions?.pageRouteMatchers,
           (message) => this.logWarn(message),
           pageRouteMatcherBaseUrl
         ),
         drainTimeoutMs,
-        fallback: options.fallback === true,
+        fallback: routingOptions?.fallbackForUnmatchedSpans === true,
         collectorIgnoreUrls: this.getCollectorIgnoreUrls(),
         appIgnoreUrls: this.config.ignoreUrls ?? [],
         propagateTraceHeaderCorsUrls: options.instrumentationOptions?.propagateTraceHeaderCorsUrls ?? [],

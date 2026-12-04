@@ -83,9 +83,11 @@ describe('TracingInstrumentation single-owner behavior', () => {
 
     try {
       const { instrumentation } = setupInstrumentation('routing-app', {
-        mode: 'routing',
-        apiUrlMatchers: [{ pattern: 'orders', target: 'full-url' }],
-        pageRouteMatchers: [{ pattern: 'orders', target: 'full-url' }],
+        routing: {
+          enabled: true,
+          apiUrlMatchers: [{ pattern: 'orders', target: 'full-url' }],
+          pageRouteMatchers: [{ pattern: 'orders', target: 'full-url' }],
+        },
       });
 
       instrumentation.initialize();
@@ -134,6 +136,16 @@ describe('TracingInstrumentation single-owner behavior', () => {
     ]);
   });
 
+  it('keeps legacy behavior when routing is explicitly disabled', () => {
+    const { instrumentation } = setupInstrumentation('legacy-app', { routing: { enabled: false } });
+
+    instrumentation.initialize();
+
+    expect(getTracingRegistry()?.mode).toBe('legacy');
+    expect(getTracingRegistry()?.registrations).toHaveLength(0);
+    expect(registerInstrumentations).toHaveBeenCalledTimes(1);
+  });
+
   it('does not re-register for a second instance and warns instead', () => {
     const first = setupInstrumentation('app-a');
     first.instrumentation.initialize();
@@ -179,8 +191,7 @@ describe('TracingInstrumentation single-owner behavior', () => {
 
   it('preserves legacy owner propagation URLs through routing registry refreshes', () => {
     const first = setupInstrumentation('app-a', {
-      mode: 'routing',
-      drainTimeoutMs: 0,
+      routing: { enabled: true, drainTimeoutMs: 0 },
       instrumentationOptions: { propagateTraceHeaderCorsUrls: ['https://routing-a.example.test'] },
     });
     first.instrumentation.initialize();
@@ -200,8 +211,7 @@ describe('TracingInstrumentation single-owner behavior', () => {
     expect(fetchPropagationUrls.some((url) => url === 'https://legacy.example.test')).toBe(true);
 
     const second = setupInstrumentation('app-b', {
-      mode: 'routing',
-      drainTimeoutMs: 0,
+      routing: { enabled: true, drainTimeoutMs: 0 },
       instrumentationOptions: { propagateTraceHeaderCorsUrls: ['https://routing-b.example.test'] },
     });
     second.instrumentation.initialize();
@@ -222,7 +232,7 @@ describe('TracingInstrumentation single-owner behavior', () => {
 
   it('preserves nested fetch and XHR propagation allowlists with legacy precedence', () => {
     const first = setupInstrumentation('app-a', {
-      mode: 'routing',
+      routing: { enabled: true },
       instrumentationOptions: {
         propagateTraceHeaderCorsUrls: ['https://top-a.example.test'],
         fetchInstrumentationOptions: {
@@ -236,7 +246,7 @@ describe('TracingInstrumentation single-owner behavior', () => {
     first.instrumentation.initialize();
 
     const second = setupInstrumentation('app-b', {
-      mode: 'routing',
+      routing: { enabled: true },
       instrumentationOptions: {
         propagateTraceHeaderCorsUrls: ['https://top-b.example.test'],
         xhrInstrumentationOptions: {
@@ -266,7 +276,7 @@ describe('TracingInstrumentation single-owner behavior', () => {
 
   it('warns later routing apps when page-wide capture options differ', () => {
     const first = setupInstrumentation('capture-owner', {
-      mode: 'routing',
+      routing: { enabled: true },
       instrumentationOptions: {
         fetchInstrumentationOptions: { ignoreNetworkEvents: false, measureRequestSize: true },
         xhrInstrumentationOptions: { clearTimingResources: true },
@@ -275,7 +285,7 @@ describe('TracingInstrumentation single-owner behavior', () => {
     first.instrumentation.initialize();
 
     const later = setupInstrumentation('later-app', {
-      mode: 'routing',
+      routing: { enabled: true },
       instrumentationOptions: {
         fetchInstrumentationOptions: { ignoreNetworkEvents: true, measureRequestSize: true },
         xhrInstrumentationOptions: { clearTimingResources: false },
@@ -291,17 +301,19 @@ describe('TracingInstrumentation single-owner behavior', () => {
   });
 
   it('registers the explicit routing fallback option in the typed configuration', () => {
-    const host = setupInstrumentation('host-app', { mode: 'routing', fallback: true });
+    const host = setupInstrumentation('host-app', {
+      routing: { enabled: true, fallbackForUnmatchedSpans: true },
+    });
     host.instrumentation.initialize();
 
     expect(getTracingRegistry()?.registrations[0]?.configuration.fallback).toBe(true);
   });
 
   it('registers each routing instance in the shared registry before capture integration', () => {
-    const first = setupInstrumentation('app-a', { mode: 'routing' });
+    const first = setupInstrumentation('app-a', { routing: { enabled: true } });
     first.instrumentation.initialize();
 
-    const second = setupInstrumentation('app-a', { mode: 'routing' });
+    const second = setupInstrumentation('app-a');
     second.instrumentation.initialize();
 
     expect(getTracingRegistry()?.registrations).toHaveLength(2);
@@ -325,9 +337,9 @@ describe('TracingInstrumentation single-owner behavior', () => {
   });
 
   it('uses the shared page-route tracer for manual spans in routing mode', () => {
-    const first = setupInstrumentation('app-a', { mode: 'routing' });
+    const first = setupInstrumentation('app-a', { routing: { enabled: true } });
     first.instrumentation.initialize();
-    const second = setupInstrumentation('app-b', { mode: 'routing' });
+    const second = setupInstrumentation('app-b', { routing: { enabled: true } });
     second.instrumentation.initialize();
 
     const registrations = getTracingRegistry()?.registrations ?? [];
@@ -351,7 +363,7 @@ describe('TracingInstrumentation single-owner behavior', () => {
   it('keeps generated collector exclusions page-wide while filtering app-only ignores', () => {
     const appIgnore = 'https://app.example.test/private';
     const generatedCollector = /\/collect(?:\/[\w]*)?$/;
-    const { instrumentation } = setupInstrumentation('app-a', { mode: 'routing' });
+    const { instrumentation } = setupInstrumentation('app-a', { routing: { enabled: true } });
     Object.assign(instrumentation, {
       config: { app: { name: 'app-a' }, isolate: true, ignoreUrls: [appIgnore, generatedCollector] } as Config,
       transports: {
@@ -376,15 +388,13 @@ describe('TracingInstrumentation single-owner behavior', () => {
     const firstHook = jest.fn();
     const secondHook = jest.fn();
     const first = setupInstrumentation('app-a', {
-      mode: 'routing',
-      apiUrlMatchers: [{ pattern: 'https://api.example.test/a', target: 'full-url' }],
+      routing: { enabled: true, apiUrlMatchers: [{ pattern: 'https://api.example.test/a', target: 'full-url' }] },
       instrumentationOptions: { fetchInstrumentationOptions: { requestHook: firstHook } },
     });
     first.instrumentation.initialize();
 
     const second = setupInstrumentation('app-b', {
-      mode: 'routing',
-      apiUrlMatchers: [{ pattern: 'https://api.example.test/b', target: 'full-url' }],
+      routing: { enabled: true, apiUrlMatchers: [{ pattern: 'https://api.example.test/b', target: 'full-url' }] },
       instrumentationOptions: { fetchInstrumentationOptions: { requestHook: secondHook } },
     });
     second.instrumentation.initialize();
@@ -420,15 +430,13 @@ describe('TracingInstrumentation single-owner behavior', () => {
       getState: () => UserActionState.Started,
     };
     const first = setupInstrumentation('app-a', {
-      mode: 'routing',
-      apiUrlMatchers: [{ pattern: 'https://api.example.test/a', target: 'full-url' }],
+      routing: { enabled: true, apiUrlMatchers: [{ pattern: 'https://api.example.test/a', target: 'full-url' }] },
     });
     (first.api.getActiveUserAction as jest.Mock).mockReturnValue(actionA);
     first.instrumentation.initialize();
 
     const second = setupInstrumentation('app-b', {
-      mode: 'routing',
-      apiUrlMatchers: [{ pattern: 'https://api.example.test/b', target: 'full-url' }],
+      routing: { enabled: true, apiUrlMatchers: [{ pattern: 'https://api.example.test/b', target: 'full-url' }] },
     });
     (second.api.getActiveUserAction as jest.Mock).mockReturnValue(actionB);
     second.instrumentation.initialize();
@@ -469,7 +477,7 @@ describe('TracingInstrumentation single-owner behavior', () => {
   });
 
   it('disables dormant capture without unpatching and re-enables it for a later registration', () => {
-    const first = setupInstrumentation('app-a', { mode: 'routing', drainTimeoutMs: 0 });
+    const first = setupInstrumentation('app-a', { routing: { enabled: true, drainTimeoutMs: 0 } });
     first.instrumentation.initialize();
 
     const captureInstrumentations = getTracingRegistry()?.captureInstrumentations;
@@ -484,7 +492,7 @@ describe('TracingInstrumentation single-owner behavior', () => {
     expect(getFallbackTracingRegistration()).toBeUndefined();
     expect(trace.getTracer('legacy-client').startSpan('after-final-unmount').isRecording()).toBe(false);
 
-    const second = setupInstrumentation('app-b', { mode: 'routing' });
+    const second = setupInstrumentation('app-b', { routing: { enabled: true } });
     second.instrumentation.initialize();
 
     expect(getTracingRegistry()?.captureInstrumentations).toBe(captureInstrumentations);
@@ -494,7 +502,7 @@ describe('TracingInstrumentation single-owner behavior', () => {
 
   it('warns and ignores custom instrumentations in routing mode, including an empty list', () => {
     const { instrumentation, internalLogger } = setupInstrumentation('app-a', {
-      mode: 'routing',
+      routing: { enabled: true },
       instrumentations: [],
     });
 
@@ -509,7 +517,9 @@ describe('TracingInstrumentation single-owner behavior', () => {
   it('falls back to legacy non-owner behavior when an older Faro bundle already owns tracing', () => {
     expect(claimTracingOwner('legacy-2.13-app')).toBe(true);
 
-    const { instrumentation, api, internalLogger } = setupInstrumentation('routing-app', { mode: 'routing' });
+    const { instrumentation, api, internalLogger } = setupInstrumentation('routing-app', {
+      routing: { enabled: true },
+    });
 
     instrumentation.initialize();
 
@@ -544,7 +554,7 @@ describe('TracingInstrumentation single-owner behavior', () => {
     const externalProvider = { getTracer: jest.fn(() => ({ startSpan: jest.fn() })) };
     expect(trace.setGlobalTracerProvider(externalProvider as never)).toBe(true);
 
-    const { instrumentation, api, internalLogger } = setupInstrumentation('app-a', { mode: 'routing' });
+    const { instrumentation, api, internalLogger } = setupInstrumentation('app-a', { routing: { enabled: true } });
 
     instrumentation.initialize();
 

@@ -80,7 +80,7 @@ it('normalizes and appends collector URLs added after routing initialization', (
     setConfig: jest.fn(),
   };
   jest.mocked(getDefaultOTELInstrumentations).mockReturnValue([captureInstrumentation, captureInstrumentation] as any);
-  const { instrumentation, faro } = setup({ mode: 'routing', drainTimeoutMs: 0 });
+  const { instrumentation, faro } = setup({ routing: { enabled: true, drainTimeoutMs: 0 } });
   const registry = getTracingRegistry()!;
   const provider = registry.registrations[0]!.provider as unknown as { shutdown: () => Promise<void> };
   provider.shutdown = jest.fn().mockResolvedValue(undefined);

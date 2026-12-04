@@ -60,10 +60,12 @@ function setupApp(
   apiUrl?: string
 ): TracingInstrumentationType {
   const instrumentation = new TracingInstrumentation({
-    mode: 'routing',
-    drainTimeoutMs,
-    apiUrlMatchers: apiUrl ? [{ pattern: apiUrl, target: 'full-url' }] : undefined,
-    pageRouteMatchers: [{ pattern: pageRoute, target: 'pathname' }],
+    routing: {
+      enabled: true,
+      drainTimeoutMs,
+      apiUrlMatchers: apiUrl ? [{ pattern: apiUrl, target: 'full-url' }] : undefined,
+      pageRouteMatchers: [{ pattern: pageRoute, target: 'pathname' }],
+    },
   });
   Object.assign(instrumentation, {
     api,

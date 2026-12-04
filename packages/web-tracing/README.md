@@ -8,8 +8,9 @@ See [quick start document][quick-start] for instructions how to set up and use.
 ## Multiple Faro instances on one page (micro-frontends)
 
 Tracing is legacy-compatible by default. The first tracing-enabled instance selects the page mode;
-omitting `mode` selects `legacy`, while `mode: 'routing'` opts the page into shared network routing.
-The mode is fixed for the page lifetime, and later instances inherit it. In routing mode, Faro yields
+omitting the `routing` section or setting `routing.enabled: false` selects `legacy`, while
+`routing.enabled: true` opts the page into shared network routing. The mode is fixed for the page
+lifetime, and later instances inherit it when their `routing` section is omitted. In routing mode, Faro yields
 without installing its router when an external global OpenTelemetry provider is already registered;
 legacy mode retains its existing behavior and instruments fetch/XHR against the global provider.
 
@@ -33,27 +34,31 @@ transport, credentials, and callbacks while one page-owned fetch/XHR capture wra
 request. Mark the host app as the fallback; `isolate` controls Faro data isolation, not trace ownership:
 
 ```ts
-new TracingInstrumentation({ mode: 'routing', fallback: true });
+new TracingInstrumentation({
+  routing: { enabled: true, fallbackForUnmatchedSpans: true },
+});
 ```
 
 Configure routing on each routing-enabled instance:
 
 ```ts
 new TracingInstrumentation({
-  mode: 'routing',
-  fallback: true, // set on the host app, not each micro-frontend
-  apiUrlMatchers: [{ pattern: 'https://api.example.test/orders', target: 'full-url' }],
-  pageRouteMatchers: [{ pattern: '/orders', target: 'pathname' }],
-  drainTimeoutMs: 30_000,
+  routing: {
+    enabled: true,
+    fallbackForUnmatchedSpans: true, // set on the host app, not each micro-frontend
+    apiUrlMatchers: [{ pattern: 'https://api.example.test/orders', target: 'full-url' }],
+    pageRouteMatchers: [{ pattern: '/orders', target: 'pathname' }],
+    drainTimeoutMs: 30_000,
+  },
 });
 ```
 
 Matchers are exact strings or regular expressions and explicitly target the full URL (including
 query/hash) or pathname. A unique API claimant wins; otherwise a unique current page-route claimant
-wins across all active apps. Ambiguous or unresolved requests use the active app marked `fallback: true`.
-If multiple apps opt in, Faro warns and selects the earliest registered; if none opt in, the earliest
-active registration is the fallback. Ownership is fixed at fetch/span creation or XHR `open()` and is
-not reassigned by navigation or later registration.
+wins across all active apps. Ambiguous or unresolved requests use the active app marked
+`routing.fallbackForUnmatchedSpans: true`. If multiple apps opt in, Faro warns and selects the earliest
+registered; if none opt in, the earliest active registration is the fallback. Ownership is fixed at
+fetch/span creation or XHR `open()` and is not reassigned by navigation or later registration.
 
 The first routing app owns page-wide `clearTimingResources`, `ignoreNetworkEvents`, and
 `measureRequestSize` instrumentation settings. Later apps inherit those values; conflicting explicit
@@ -66,8 +71,10 @@ a `TracingInstrumentation` instance and use its `getTracer()` method after Faro 
 
 ```ts
 const tracing = new TracingInstrumentation({
-  mode: 'routing',
-  pageRouteMatchers: [{ pattern: '/checkout', target: 'pathname' }],
+  routing: {
+    enabled: true,
+    pageRouteMatchers: [{ pattern: '/checkout', target: 'pathname' }],
+  },
 });
 initializeFaro({ instrumentations: [tracing] });
 
@@ -94,7 +101,7 @@ remain page-wide for the lifetime of the registry, since queued transport delive
 outlive an app's tracing drain; custom collector URLs from legacy bundles that do not join the registry
 cannot be discovered. App-specific exclusions and pause suppress the span, Faro HTTP event, and Faro
 headers without rerouting. Phase 1 does not infer ownership from JavaScript stacks. To roll back routing,
-select `mode: 'legacy'` on the next page load; the live global provider is not replaced in place.
+set `routing.enabled: false` on the next page load; the live global provider is not replaced in place.
 
 [faro-web-sdk-package]: https://github.com/grafana/faro-web-sdk/tree/main/packages/web-sdk
 [opentelemetry-js]: https://opentelemetry.io/docs/instrumentation/js/

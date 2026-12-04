@@ -6,8 +6,6 @@ import type { SpanProcessor } from '@opentelemetry/sdk-trace-web';
 
 import type { API, Patterns } from '@grafana/faro-web-sdk';
 
-import type { TracingMode } from './tracingRegistry';
-
 export type UrlMatcherTarget = 'full-url' | 'pathname';
 
 export interface UrlMatcher {
@@ -23,17 +21,22 @@ export interface FaroTraceExporterConfig {
   api: API;
 }
 
-export interface TracingInstrumentationOptions {
-  /**
-   * Selects the page-lifetime tracing behavior. Routing is opt-in; omission on the first instance
-   * preserves legacy behavior and omission on later instances inherits the selected page mode.
-   */
-  mode?: TracingMode;
-  /** Marks this app as the preferred destination for unresolved network and manual spans. */
-  fallback?: boolean;
+export interface TracingRoutingOptions {
+  /** Selects shared page-level routing when true, or legacy behavior when false. */
+  enabled: boolean;
+  /** Marks this app as the preferred destination for spans that no app uniquely claims, including manual spans. */
+  fallbackForUnmatchedSpans?: boolean;
   apiUrlMatchers?: UrlMatcher[];
   pageRouteMatchers?: UrlMatcher[];
   drainTimeoutMs?: number;
+}
+
+export interface TracingInstrumentationOptions {
+  /**
+   * Routing is opt-in. The first tracing-enabled instance selects the page mode; later instances
+   * inherit it when this section is omitted.
+   */
+  routing?: TracingRoutingOptions;
 
   resourceAttributes?: Attributes;
   propagator?: TextMapPropagator;
