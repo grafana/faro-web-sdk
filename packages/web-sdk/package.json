@@ -52,7 +52,7 @@
   },
   "dependencies": {
     "@grafana/faro-core": "^2.16.0",
-    "ua-parser-js": "1.0.41",
+    "ua-parser-js": "1.0.42",
     "web-vitals": "^6.0.0"
   },
   "devDependencies": {
