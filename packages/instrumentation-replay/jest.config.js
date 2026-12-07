@@ -2,7 +2,7 @@ const { jestBaseConfig, jestCoverageConfig } = require('../../jest.config.base.j
 
 module.exports = {
   ...jestBaseConfig,
-  ...jestCoverageConfig('experimental/instrumentation-replay'),
-  roots: ['experimental/instrumentation-replay/src'],
+  ...jestCoverageConfig('packages/instrumentation-replay'),
+  roots: ['packages/instrumentation-replay/src'],
   testEnvironment: 'jsdom',
 };

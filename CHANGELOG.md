@@ -4,16 +4,59 @@
 
 ### Features
 
+- **replay:** expose `maskTextFn` for custom text masking in snapshots and text changes
+- **web-sdk:** enable navigation instrumentation by default. Pass `trackNavigation: false` to
+  `getWebInstrumentations()` or omit `NavigationInstrumentation` from a custom `instrumentations` array to disable it.
+  The deprecated `experimental.trackNavigation` option remains supported as a fallback for compatibility.
 - **web-sdk:** report rage clicks, dead clicks and error clicks as frustration events by default
+- **web-sdk:** make frustration detection thresholds configurable with `frustrationInstrumentation`
 - **user-actions:** add configurable initial activity timeouts globally, through `startUserAction`, and with
   `data-faro-user-action-timeout` element overrides
 
 ### Bug Fixes
 
+- **core:** prevent isolated initialization from replacing an existing non-isolated `faro` export
+  ([#1846](https://github.com/grafana/faro-web-sdk/issues/1846)).
 - **session:** synchronize volatile sessions between same-origin frames after session rotation
 - **web-sdk:** use Web Crypto for session sampling when available
 - **user-actions:** prevent declarative user actions from attaching duplicate controllers
 - **web-sdk:** prevent duplicate sessions when Chrome activates a prerendered page
+- **core:** send telemetry that other listeners queue while the page is being hidden, such as spans that tracing
+  exports when the page unloads
+
+## [2.16.0](https://github.com/grafana/faro-web-sdk/compare/v2.15.0...v2.16.0) (2026-11-26)
+
+### Features
+
+- **replay:** graduate instrumentation from experimental ([#2372](https://github.com/grafana/faro-web-sdk/issues/2372)) ([1015ed2](https://github.com/grafana/faro-web-sdk/commit/1015ed22bca39f9d52b5eefc29189662b9f60408))
+
+## [2.15.0](https://github.com/grafana/faro-web-sdk/compare/v2.14.0...v2.15.0) (2026-11-20)
+
+### Features
+
+- **release:** add linked prerelease alpha workflow ([#2360](https://github.com/grafana/faro-web-sdk/issues/2360)) ([f83abf1](https://github.com/grafana/faro-web-sdk/commit/f83abf1c799b8a77a51c4b34c25827b9513c8d5f))
+- **web-sdk:** make frustration detection thresholds configurable ([#2373](https://github.com/grafana/faro-web-sdk/issues/2373)) ([3bdf858](https://github.com/grafana/faro-web-sdk/commit/3bdf858029f85419e28b0f07d56d02678269cb76))
+
+### Bug Fixes
+
+- **core:** flush items added during the hide event ([#2369](https://github.com/grafana/faro-web-sdk/issues/2369)) ([f4dbb7b](https://github.com/grafana/faro-web-sdk/commit/f4dbb7b18233bceb25c2fac374d4bed64c8a9da0))
+- **core:** preserve global faro export after isolated initialization ([#2287](https://github.com/grafana/faro-web-sdk/issues/2287)) ([5941f6d](https://github.com/grafana/faro-web-sdk/commit/5941f6dc643727d8e5aec8a85de08711046bea96))
+- **core:** use findIndex when removing instrumentations ([#2378](https://github.com/grafana/faro-web-sdk/issues/2378)) ([bdf6d6d](https://github.com/grafana/faro-web-sdk/commit/bdf6d6ddfb55215487c12f85a9eb4d40d63aaa50))
+- **react:** accept history v4 types ([#2379](https://github.com/grafana/faro-web-sdk/issues/2379)) ([c8e33b9](https://github.com/grafana/faro-web-sdk/commit/c8e33b9f0dd211f63b43b55a4677b5378612a9b2))
+- **tracing:** refresh exclusions when transports change ([#2285](https://github.com/grafana/faro-web-sdk/issues/2285)) ([e7b5ca6](https://github.com/grafana/faro-web-sdk/commit/e7b5ca6005efd369e0fbd61f001d36d0188b411b))
+
+## [2.14.0](https://github.com/grafana/faro-web-sdk/compare/v2.13.0...v2.14.0) (2026-11-09)
+
+### Features
+
+- **ai-skill:** add Session Replay to faro-web setup skill ([#2323](https://github.com/grafana/faro-web-sdk/issues/2323)) ([0984c67](https://github.com/grafana/faro-web-sdk/commit/0984c675eac846726e804cc21dbbfad7a98c7476))
+- **replay:** expose custom text masking ([#2362](https://github.com/grafana/faro-web-sdk/issues/2362)) ([b0faef6](https://github.com/grafana/faro-web-sdk/commit/b0faef625c65688d6f483d1f24d1d2545e755f46))
+- **web-sdk:** enable navigation instrumentation by default ([#2334](https://github.com/grafana/faro-web-sdk/issues/2334)) ([b2e6418](https://github.com/grafana/faro-web-sdk/commit/b2e64183d310d2a7bc37d1b9f02075c5dd57b860))
+
+### Bug Fixes
+
+- **deps:** lock file maintenance ([#2329](https://github.com/grafana/faro-web-sdk/issues/2329)) ([4ba8846](https://github.com/grafana/faro-web-sdk/commit/4ba88464adf1660c2420910d832bd7ccf8a0e8ca))
+- emit navigation changes after commit ([#2345](https://github.com/grafana/faro-web-sdk/issues/2345)) ([f1b27d3](https://github.com/grafana/faro-web-sdk/commit/f1b27d3d629c0984a9951cea390b267d4d97825e))
 
 ## [2.13.0](https://github.com/grafana/faro-web-sdk/compare/v2.12.1...v2.13.0) (2026-10-22)
 
