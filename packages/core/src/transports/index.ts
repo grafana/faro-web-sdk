@@ -1,3 +1,14 @@
+export { FlushError } from './flush';
+export type {
+  FlushErrorCode,
+  FlushErrorOptions,
+  FlushFailureDetail,
+  FlushOptions,
+  FlushResult,
+  TransportFlushResult,
+  TransportFlushStatus,
+} from './flush';
+
 export { initializeTransports } from './initialize';
 
 export { BaseTransport } from './base';

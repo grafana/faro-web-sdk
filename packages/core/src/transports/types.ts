@@ -4,6 +4,7 @@ import type { Extension } from '../extensions';
 import type { Meta } from '../metas';
 
 import type { TransportItemType } from './const';
+import type { FlushOptions, FlushResult } from './flush';
 
 export type TransportItemPayload<P = APIEvent> = P;
 
@@ -23,6 +24,14 @@ export interface Transport extends Extension {
   getIgnoreUrls(): Patterns;
   // returns whether the transport supports processing batches of items
   isBatched(): boolean;
+  /**
+   * Optional drain hook for transports with asynchronous delivery pipelines.
+   *
+   * When implemented, `flush` should establish a boundary over work already accepted by this
+   * transport when `flush` is called, resolve only after covered work completes according to
+   * the transport's delivery contract, and reject if any covered delivery fails terminally.
+   */
+  flush?(options?: FlushOptions): Promise<void>;
 }
 
 export type BodyKey = 'exceptions' | 'logs' | 'measurements' | 'traces' | 'events';
@@ -43,6 +52,7 @@ export interface Transports {
   add: (...transports: Transport[]) => void;
   addBeforeSendHooks: (...hooks: Array<BeforeSendHook | undefined>) => void;
   execute: (transportItem: TransportItem) => void;
+  flush?: (options?: FlushOptions) => Promise<FlushResult>;
   getBeforeSendHooks: () => BeforeSendHook[];
   isPaused: () => boolean;
   remove: (...transports: Transport[]) => void;

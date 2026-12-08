@@ -28,6 +28,7 @@ export const mockTransports: Transports = {
   add: jest.fn(),
   addBeforeSendHooks: jest.fn(),
   execute: jest.fn(),
+  flush: jest.fn(() => Promise.resolve({ transports: [] })),
   getBeforeSendHooks: jest.fn(),
   remove: jest.fn(),
   removeBeforeSendHooks: jest.fn(),

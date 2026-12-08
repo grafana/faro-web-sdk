@@ -19,6 +19,7 @@ export type {
   ExceptionStackFrame,
   ExceptionsAPI,
   ExtendedError,
+  FlushAPI,
   LogArgsSerializer,
   LogContext,
   LogEvent,
@@ -89,12 +90,25 @@ export type { Faro } from './sdk';
 
 export * from './semantic';
 
-export { BaseTransport, getTransportBody, TransportItemType, transportItemTypeToBodyKey } from './transports';
+export {
+  BaseTransport,
+  FlushError,
+  getTransportBody,
+  TransportItemType,
+  transportItemTypeToBodyKey,
+} from './transports';
 export type {
   BeforeSendHook,
+  FlushErrorCode,
+  FlushErrorOptions,
+  FlushFailureDetail,
+  FlushOptions,
+  FlushResult,
   SendFn,
   Transport,
   TransportBody,
+  TransportFlushResult,
+  TransportFlushStatus,
   TransportItem,
   TransportItemPayload,
   Transports,

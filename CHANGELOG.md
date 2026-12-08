@@ -4,6 +4,9 @@
 
 ### Features
 
+- **core:** add awaitable `faro.api.flush()` / `faro.transports.flush()` API with `FlushError` and collector
+  acknowledgement tracking in `FetchTransport`, `ConsoleTransport`, and `OtlpHttpTransport`
+  ([#2302](https://github.com/grafana/faro-web-sdk/issues/2302))
 - **replay:** expose `maskTextFn` for custom text masking in snapshots and text changes
 - **web-sdk:** enable navigation instrumentation by default. Pass `trackNavigation: false` to
   `getWebInstrumentations()` or omit `NavigationInstrumentation` from a custom `instrumentations` array to disable it.

@@ -11,7 +11,7 @@ import { initializeLogsAPI } from './logs';
 import { initializeMeasurementsAPI } from './measurements';
 import { initializeMetaAPI } from './meta';
 import { initializeTracesAPI } from './traces';
-import type { API } from './types';
+import type { API, FlushAPI } from './types';
 import { initializeUserActionsAPI } from './userActions';
 
 export function initializeAPI(
@@ -57,6 +57,9 @@ export function initializeAPI(
   const eventsApi = initializeEventsAPI(props);
   pushEventImpl = eventsApi.pushEvent;
 
+  const flush: FlushAPI['flush'] = (options) =>
+    transports.flush ? transports.flush(options) : Promise.resolve({ transports: [] });
+
   return {
     ...tracesApi,
     ...initializeExceptionsAPI(props),
@@ -65,5 +68,6 @@ export function initializeAPI(
     ...initializeMeasurementsAPI(props),
     ...eventsApi,
     ...userActionsApi,
+    flush,
   };
 }

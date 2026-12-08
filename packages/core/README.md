@@ -223,6 +223,47 @@ The `api` property on the Faro instance contains all the necessary methods to pu
   const isInitialized = faro.api.isOTELInitialized();
   ```
 
+## Flushing queued telemetry
+
+- `flush` - dispatches buffered telemetry immediately (without waiting for `batching.sendTimeout`) and waits for
+  covered buffered and already in-flight transport deliveries to settle.
+
+  ```ts
+  import { FlushError, faro } from '@grafana/faro-core';
+
+  try {
+    const result = await faro.api.flush({ timeoutMs: 5_000 });
+    console.log(result.transports);
+  } catch (error) {
+    if (error instanceof FlushError && error.code === 'timeout') {
+      // Timed out waiting; queued payloads remain scheduled for delivery in the background.
+    } else if (error instanceof FlushError && error.code === 'delivery-failed') {
+      // One or more covered deliveries failed terminally (inspect error.failures).
+    }
+  }
+  ```
+
+  - **Delivery boundary:** `flush()` covers items already buffered or in flight when called. Telemetry emitted after
+    `flush()` starts is outside that call's boundary and will not delay or fail earlier calls. Calling `flush()` does
+    not stop or pause instrumentation.
+  - **Timeout behavior (`timeoutMs`):** Rejects with `FlushError` (`code: 'timeout'`) if the deadline expires. Timing
+    out does **not** cancel, discard, or reset queued payloads or retry budgets; deliveries continue in the background
+    and a follow-up `flush()` can still await them.
+  - **Multiple and custom transports:** `FlushResult.transports` reports each transport's completion guarantee:
+    - `'confirmed'` for transports that implement `flush()` (including `FetchTransport`, `ConsoleTransport`, and
+      `OtlpHttpTransport`). Built-in HTTP transports resolve only after collector `2xx` acknowledgement across async
+      request preparation, concurrency queueing, and configured retries/backoff, and reject with
+      `FlushError` (`code: 'delivery-failed'`) on terminal failures.
+    - `'unverified'` for custom transports that do not implement `flush()`. Faro still awaits any Promise returned by
+      `send()` and logs a one-time warning rather than silently treating transport invocation as confirmed delivery.
+  - **Paused SDK & OpenTelemetry spans:** While `faro.pause()` is active, buffered items in the batch executor are not
+    dispatched, though already in-flight transport work is still awaited. When using `@grafana/faro-web-tracing`, call
+    `provider.forceFlush()` on the OpenTelemetry tracer provider _before_ `faro.api.flush()` so ended spans enter Faro
+    first.
+  - **Browser-lifecycle limitations:** `flush()` is designed for controlled teardown points (synthetic checks, E2E
+    tests, logout flows, intentional view exits). Browsers do not await Promises inside `pagehide`, `beforeunload`, or
+    `unload`, and `flush()` cannot guarantee delivery if the browser or OS terminates the tab or process.
+
 ## Instrumentations
 
 Instrumentations are packages that leverage the Faro Web SDK API to provide automatic mechanisms for collecting data.
@@ -339,6 +380,11 @@ export class MyBatchedTransport extends BaseTransport {
   // between the two types of Transport implementations
   override isBatched(): boolean {
     return true;
+  }
+  // Optional: implement flush() so faro.api.flush() can report status: 'confirmed'
+  // instead of 'unverified' after awaiting acknowledged delivery.
+  async flush(options?: FlushOptions): Promise<void> {
+    // await in-flight deliveries covered by this flush call (respecting options?.timeoutMs)
   }
 }
 ```

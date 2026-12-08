@@ -5,11 +5,12 @@ import { mockConfig, MockTransport } from './testUtils';
 import type { TransportItem } from './transports';
 
 describe('faro singleton before initialization', () => {
-  it('exposes a no-op api that does not throw', () => {
+  it('exposes a no-op api that does not throw', async () => {
     expect(() => faro.api.pushLog(['before init'])).not.toThrow();
     expect(faro.api.getActiveUserAction()).toBeUndefined();
     expect(faro.api.isOTELInitialized()).toBe(false);
     expect(faro.api.getSession()).toBeUndefined();
+    await expect(faro.api.flush()).resolves.toEqual({ transports: [] });
   });
 
   it('exposes an isolated instance when no non-isolated singleton exists', () => {

@@ -1,5 +1,6 @@
 import { BaseTransport, createPromiseBuffer, isArray, noop, VERSION } from '@grafana/faro-core';
-import type { Patterns, PromiseBuffer, TransportItem } from '@grafana/faro-core';
+import type { FlushFailureDetail, FlushOptions, Patterns, PromiseBuffer, TransportItem } from '@grafana/faro-core';
+import { createFlushDeliveryError, raceWithFlushTimeout, validateFlushTimeout } from '@grafana/faro-core/internal';
 
 import { OtelPayload } from './payload';
 import type { OtelTransportPayload } from './payload';
@@ -18,6 +19,7 @@ export class OtlpHttpTransport extends BaseTransport {
 
   private readonly promiseBuffer: PromiseBuffer<Response | void>;
   private readonly rateLimitBackoffMs: number;
+  private readonly activeDeliveries = new Set<Promise<FlushFailureDetail[]>>();
 
   private sendingTracesDisabledUntil: Date = new Date();
   private sendingLogsDisabledUntil: Date = new Date();
@@ -42,16 +44,46 @@ export class OtlpHttpTransport extends BaseTransport {
   }
 
   async send(items: TransportItem[]): Promise<void> {
+    const delivery = this.runSend(items);
+    this.activeDeliveries.add(delivery);
+    void delivery.then(() => {
+      this.activeDeliveries.delete(delivery);
+    });
+    await delivery;
+  }
+
+  async flush(options?: FlushOptions): Promise<void> {
+    const timeoutMs = validateFlushTimeout(options?.timeoutMs);
+    const covered = Array.from(this.activeDeliveries);
+    if (covered.length === 0) {
+      return;
+    }
+
+    const drain = Promise.all(covered).then((failureLists) => {
+      const failures: FlushFailureDetail[] = [];
+      for (const list of failureLists) {
+        failures.push(...list);
+      }
+      if (failures.length > 0) {
+        throw createFlushDeliveryError(failures);
+      }
+    });
+
+    await raceWithFlushTimeout(drain, timeoutMs);
+  }
+
+  private async runSend(items: TransportItem[]): Promise<FlushFailureDetail[]> {
     const otelPayload = new OtelPayload({
       internalLogger: this.internalLogger,
       customOtlpTransform: this.options.otlpTransform,
     });
 
     items.forEach((item) => otelPayload.addResourceItem(item));
-    await this.sendPayload(otelPayload.getPayload());
+    return this.sendPayload(otelPayload.getPayload());
   }
 
-  private async sendPayload(payload: OtelTransportPayload): Promise<void> {
+  private async sendPayload(payload: OtelTransportPayload): Promise<FlushFailureDetail[]> {
+    const failures: FlushFailureDetail[] = [];
     try {
       const { tracesURL = '', logsURL = '' } = this.options;
 
@@ -81,19 +113,23 @@ export class OtlpHttpTransport extends BaseTransport {
             break;
         }
 
+        if (!url) {
+          continue;
+        }
+
         if (disabledUntil && disabledUntil > new Date(Date.now())) {
           this.logWarn(`Dropping transport item due to too many requests. Backoff until ${disabledUntil}`);
-          return undefined;
+          failures.push({
+            transport: this.name,
+            reason: 'rate-limited',
+          });
+          return failures;
         }
 
         const body = JSON.stringify({ [key]: value });
 
         const { requestOptions, apiKey } = this.options;
         const { headers = {}, ...restOfRequestOptions } = requestOptions ?? {};
-
-        if (!url) {
-          continue;
-        }
 
         await this.promiseBuffer.add(async () => {
           const resolvedHeaders: Record<string, string> = {};
@@ -118,18 +154,39 @@ export class OtlpHttpTransport extends BaseTransport {
                 this.logWarn(`Too many requests, backing off until ${disabledUntil}`);
               }
 
+              if (response.status < 200 || response.status >= 300) {
+                failures.push({
+                  transport: this.name,
+                  reason: 'permanent-failure',
+                  status: response.status,
+                });
+              }
+
               // read the body so the connection can be closed
-              response.text().catch(noop);
+              if (typeof response.text === 'function') {
+                response.text().catch(noop);
+              }
               return response;
             })
             .catch((error) => {
               this.logError('Failed sending payload to the receiver\n', JSON.parse(body), error);
+              failures.push({
+                transport: this.name,
+                reason: 'permanent-failure',
+                error,
+              });
             });
         });
       }
     } catch (error) {
       this.logError(error);
+      failures.push({
+        transport: this.name,
+        reason: 'permanent-failure',
+        error,
+      });
     }
+    return failures;
   }
 
   private getRetryAfterDate(response: Response): Date {

@@ -29,5 +29,6 @@ describe('initialize', () => {
     expect(api).toHaveProperty('setUser');
     expect(api).toHaveProperty('setPage');
     expect(api).toHaveProperty('setView');
+    expect(api).toHaveProperty('flush');
   });
 });

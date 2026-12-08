@@ -20,7 +20,7 @@ export interface DeliveryOutcome {
   attempts: number;
   elapsedTimeMs: number;
   failure?: DeliveryFailure;
-  reason?: 'retries-exhausted' | 'retry-after-too-long';
+  reason?: 'retries-exhausted' | 'retry-after-too-long' | 'queue-full';
 }
 
 export type PerformAttempt = (attemptsRemaining: number, unloading: boolean) => Promise<AttemptOutcome>;
