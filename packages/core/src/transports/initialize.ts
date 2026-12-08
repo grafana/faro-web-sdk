@@ -5,9 +5,18 @@ import type { InternalLogger } from '../internalLogger';
 import type { Metas } from '../metas';
 import { captureMetas, isMetaCaptured, markMetaCaptured } from '../metas/capture';
 import type { UnpatchedConsole } from '../unpatchedConsole';
+import { isThenable } from '../utils/is';
 
 import { BatchExecutor } from './batchExecutor';
 import { TransportItemType } from './const';
+import {
+  createFlushDeliveryError,
+  createFlushTimeoutError,
+  isFlushError,
+  raceWithFlushTimeout,
+  validateFlushTimeout,
+} from './flush';
+import type { FlushFailureDetail, FlushResult, TransportFlushResult } from './flush';
 import type { BeforeSendHook, Transport, TransportItem, Transports } from './types';
 
 export function initializeTransports(
@@ -19,6 +28,8 @@ export function initializeTransports(
   internalLogger.debug('Initializing transports');
 
   const transports: Transport[] = [];
+  const pendingTransportSends = new WeakMap<Transport, Set<Promise<{ ok: boolean; error?: unknown }>>>();
+  const warnedNonFlushableTransports = new WeakSet<Transport>();
   const changeListeners = new Set<() => void>();
   const onChange: NonNullable<Transports['onChange']> = (listener) => {
     changeListeners.add(listener);
@@ -92,6 +103,27 @@ export function initializeTransports(
     return filteredItems;
   };
 
+  const invokeTransportSend = (transport: Transport, payload: TransportItem | TransportItem[]) => {
+    const result = transport.send(payload);
+    if (typeof transport.flush !== 'function' && isThenable(result)) {
+      let pending = pendingTransportSends.get(transport);
+      if (!pending) {
+        pending = new Set();
+        pendingTransportSends.set(transport, pending);
+      }
+
+      const tracked: Promise<{ ok: boolean; error?: unknown }> = Promise.resolve(result).then(
+        () => ({ ok: true }),
+        (error: unknown) => ({ ok: false, error })
+      );
+
+      pending.add(tracked);
+      void tracked.then(() => {
+        pending?.delete(tracked);
+      });
+    }
+  };
+
   const batchedSend = (items: TransportItem[]) => {
     const filteredItems = applyBeforeSendHooks(items);
 
@@ -102,7 +134,7 @@ export function initializeTransports(
     for (const transport of transports) {
       internalLogger.debug(`Transporting item using ${transport.name}\n`, filteredItems);
       if (transport.isBatched()) {
-        transport.send(filteredItems);
+        invokeTransportSend(transport, filteredItems);
       }
     }
   };
@@ -122,9 +154,9 @@ export function initializeTransports(
     for (const transport of transports) {
       internalLogger.debug(`Transporting item using ${transport.name}\n`, filteredItem);
       if (!transport.isBatched()) {
-        transport.send(filteredItem);
+        invokeTransportSend(transport, filteredItem);
       } else if (!config.batching?.enabled) {
-        transport.send([filteredItem]);
+        invokeTransportSend(transport, [filteredItem]);
       }
     }
   };
@@ -181,6 +213,138 @@ export function initializeTransports(
     instantSend(item);
   };
 
+  const flush: NonNullable<Transports['flush']> = async (options): Promise<FlushResult> => {
+    const timeoutMs = validateFlushTimeout(options?.timeoutMs);
+
+    const dispatchFailures: FlushFailureDetail[] = [];
+    try {
+      batchExecutor?.flush();
+    } catch (error) {
+      dispatchFailures.push({
+        reason: 'dispatch-failed',
+        error,
+      });
+    }
+
+    const snapshotTransports = [...transports];
+    const drainTasks: Array<
+      Promise<{
+        result: TransportFlushResult;
+        failures: FlushFailureDetail[];
+        timedOut: boolean;
+        timeoutMs?: number;
+      }>
+    > = [];
+
+    for (const transport of snapshotTransports) {
+      if (typeof transport.flush === 'function') {
+        let transportFlushPromise: Promise<void>;
+        try {
+          transportFlushPromise = Promise.resolve(transport.flush(options));
+        } catch (error) {
+          transportFlushPromise = Promise.reject(error);
+        }
+
+        drainTasks.push(
+          transportFlushPromise.then(
+            () => ({
+              result: { name: transport.name, status: 'confirmed' as const },
+              failures: [] as FlushFailureDetail[],
+              timedOut: false,
+            }),
+            (error: unknown) => {
+              if (isFlushError(error)) {
+                if (error.code === 'timeout') {
+                  return {
+                    result: { name: transport.name, status: 'confirmed' as const },
+                    failures: error.failures,
+                    timedOut: true,
+                    timeoutMs: error.timeoutMs,
+                  };
+                }
+
+                return {
+                  result: { name: transport.name, status: 'confirmed' as const },
+                  failures:
+                    error.failures.length > 0
+                      ? error.failures.map((failure) => ({
+                          ...failure,
+                          transport: failure.transport ?? transport.name,
+                        }))
+                      : [{ transport: transport.name, reason: 'permanent-failure', error }],
+                  timedOut: false,
+                };
+              }
+
+              return {
+                result: { name: transport.name, status: 'confirmed' as const },
+                failures: [{ transport: transport.name, reason: 'permanent-failure', error }],
+                timedOut: false,
+              };
+            }
+          )
+        );
+      } else {
+        if (!warnedNonFlushableTransports.has(transport)) {
+          warnedNonFlushableTransports.add(transport);
+          internalLogger.warn(
+            `Transport "${transport.name}" does not implement flush(). ` +
+              'Faro can only wait for send() invocation or returned Promise settlement and cannot confirm downstream delivery acknowledgement.'
+          );
+        }
+
+        const pending = Array.from(pendingTransportSends.get(transport) ?? []);
+        drainTasks.push(
+          Promise.all(pending).then((outcomes) => {
+            const failures: FlushFailureDetail[] = [];
+            for (const outcome of outcomes) {
+              if (!outcome.ok) {
+                failures.push({
+                  transport: transport.name,
+                  reason: 'permanent-failure',
+                  error: outcome.error,
+                });
+              }
+            }
+            return {
+              result: { name: transport.name, status: 'unverified' as const },
+              failures,
+              timedOut: false,
+            };
+          })
+        );
+      }
+    }
+
+    const drainAll = Promise.all(drainTasks).then((entries) => {
+      const results: TransportFlushResult[] = [];
+      const failures: FlushFailureDetail[] = [...dispatchFailures];
+      let timedOut = false;
+      let observedTimeoutMs = timeoutMs;
+
+      for (const entry of entries) {
+        results.push(entry.result);
+        failures.push(...entry.failures);
+        if (entry.timedOut) {
+          timedOut = true;
+          observedTimeoutMs ??= entry.timeoutMs;
+        }
+      }
+
+      if (timedOut) {
+        throw createFlushTimeoutError(observedTimeoutMs ?? 0, failures);
+      }
+
+      if (failures.length > 0) {
+        throw createFlushDeliveryError(failures);
+      }
+
+      return { transports: results };
+    });
+
+    return raceWithFlushTimeout(drainAll, timeoutMs);
+  };
+
   const getBeforeSendHooks: Transports['getBeforeSendHooks'] = () => [...beforeSendHooks];
 
   const isPaused: Transports['isPaused'] = () => config.paused;
@@ -234,6 +398,7 @@ export function initializeTransports(
     addBeforeSendHooks,
     getBeforeSendHooks,
     execute,
+    flush,
     isPaused,
     pause,
     remove,

@@ -52,6 +52,42 @@ initializeFaro({
 - console - logs events to global `console`
 - fetch - sends events over HTTP to a backend
 
+## Flushing telemetry
+
+Call `await faro.api.flush({ timeoutMs: 5_000 })` before controlled teardown points (such as E2E tests, synthetic
+checks, or logout flows) to dispatch buffered batches immediately and wait for delivery confirmation.
+
+- `FetchTransport` resolves `flush()` only after every covered batch receives a `2xx` collector acknowledgement,
+  covering async request preparation (dynamic headers and gzip compression), concurrency queueing, and retries/backoff
+  while preserving `Idempotency-Key` headers.
+- Terminal failures (for example permanent `4xx` responses, retry exhaustion, queue overflow, or request-preparation
+  errors) reject with `FlushError` (`code: 'delivery-failed'`).
+- Exceeding `timeoutMs` rejects with `FlushError` (`code: 'timeout'`) without discarding queued payloads or cancelling
+  in-flight retries.
+- `ConsoleTransport` confirms completion synchronously (`status: 'confirmed'`).
+
+```ts
+import { FlushError, initializeFaro } from '@grafana/faro-web-sdk';
+
+const faro = initializeFaro({
+  url: 'https://agent.myapp/collect',
+  app: { name: 'frontend', version: '1.0.0' },
+});
+
+faro.api.pushEvent('checkout_completed');
+
+try {
+  await faro.api.flush({ timeoutMs: 5_000 });
+} catch (error) {
+  if (error instanceof FlushError) {
+    console.warn('Flush did not complete:', error.code, error.failures);
+  }
+}
+```
+
+Note that browsers do not await Promises during `pagehide` or `unload`, and `flush()` cannot guarantee delivery if the
+browser kills the page or process before requests finish.
+
 ## Example
 
 Basic set up, will automatically report errors and web vitals:

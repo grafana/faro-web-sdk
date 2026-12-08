@@ -175,8 +175,141 @@ function navigationReproPlugin(): Plugin {
   };
 }
 
+interface ReplayFlushAttempt {
+  receivedAtMs: number;
+  acknowledgedAtMs: number;
+  status: number;
+  idempotencyKey: string | null;
+  body: unknown;
+}
+
+interface ReplayFlushRun {
+  attempts: ReplayFlushAttempt[];
+  failedCheckpointOnce: boolean;
+}
+
+function containsFullSnapshot(body: unknown): boolean {
+  if (typeof body !== 'object' || body === null) {
+    return false;
+  }
+  const events = (body as { events?: Array<{ name?: string; attributes?: Record<string, string> }> }).events;
+  if (!Array.isArray(events)) {
+    return false;
+  }
+  return events.some((event) => {
+    if (event.name !== 'faro.session_recording.event' || typeof event.attributes?.['event'] !== 'string') {
+      return false;
+    }
+    try {
+      const parsed = JSON.parse(event.attributes['event']) as { type?: number };
+      return parsed.type === 2;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Server side of the awaitable flush replay E2E tests (replay-flush.html).
+ *
+ * Records every collector attempt (including retried 503s and their Idempotency-Key headers)
+ * so the Playwright spec can assert on server-received payloads immediately after closing the
+ * browser context.
+ */
+function replayFlushPlugin(): Plugin {
+  const runs = new Map<string, ReplayFlushRun>();
+  const getRun = (id: string) => {
+    let run = runs.get(id);
+    if (!run) {
+      run = { attempts: [], failedCheckpointOnce: false };
+      runs.set(id, run);
+    }
+    return run;
+  };
+
+  return {
+    name: 'faro-replay-flush',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const [path = '', query = ''] = (req.url ?? '').split('?');
+        const route = /^\/(collect-replay|__replay-flush\/collected)\/(\w+)$/.exec(path);
+        if (!route) {
+          next();
+          return;
+        }
+
+        const [, action, id] = route;
+        const run = getRun(id!);
+        res.setHeader('cache-control', 'no-store');
+
+        if (action === 'collect-replay' && req.method === 'POST') {
+          const searchParams = new URLSearchParams(query);
+          const checkpointFailOnce = searchParams.get('checkpointFailOnce') === '1';
+          const checkpointDelayMs = Number(searchParams.get('checkpointDelayMs') ?? '0') || 0;
+          const failStatus = Number(searchParams.get('failStatus') ?? '0') || 0;
+          const rawKey = req.headers['idempotency-key'];
+          const idempotencyKey = Array.isArray(rawKey) ? (rawKey[0] ?? null) : (rawKey ?? null);
+
+          const chunks: Buffer[] = [];
+          req.on('data', (chunk) => chunks.push(chunk as Buffer));
+          req.on('end', () => {
+            const receivedAtMs = Date.now();
+            let body: unknown;
+            try {
+              body = JSON.parse(Buffer.concat(chunks).toString());
+            } catch {
+              body = { unparseable: true };
+            }
+
+            const isCheckpoint = containsFullSnapshot(body);
+            let status = 202;
+            let delayMs = 0;
+
+            if (failStatus > 0) {
+              status = failStatus;
+            } else if (isCheckpoint && checkpointFailOnce && !run.failedCheckpointOnce) {
+              run.failedCheckpointOnce = true;
+              status = 503;
+            } else if (isCheckpoint && checkpointDelayMs > 0) {
+              delayMs = checkpointDelayMs;
+            }
+
+            const respond = () => {
+              run.attempts.push({
+                receivedAtMs,
+                acknowledgedAtMs: Date.now(),
+                status,
+                idempotencyKey,
+                body,
+              });
+              res.statusCode = status;
+              res.setHeader('content-type', 'application/json');
+              res.end('{}');
+            };
+
+            if (delayMs > 0) {
+              setTimeout(respond, delayMs);
+            } else {
+              respond();
+            }
+          });
+          return;
+        }
+
+        if (action === '__replay-flush/collected') {
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify(run.attempts));
+          return;
+        }
+
+        next();
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), faroHarnessPlugin(), navigationReproPlugin()],
+  plugins: [react(), faroHarnessPlugin(), navigationReproPlugin(), replayFlushPlugin()],
   server: {
     host: true,
     port: 5174,

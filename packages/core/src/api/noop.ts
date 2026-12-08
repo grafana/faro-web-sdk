@@ -24,5 +24,6 @@ export function getNoopAPI(): API {
     pushEvent: () => {},
     startUserAction: () => undefined,
     getActiveUserAction: () => undefined,
+    flush: () => Promise.resolve({ transports: [] }),
   };
 }

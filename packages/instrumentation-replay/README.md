@@ -37,6 +37,17 @@ The package exports `ReplayInstrumentation` and the types `ReplayInstrumentation
 and `MaskInputFn`. Pass an instance to `initializeFaro()` as shown above. Use `pauseRecording()` and
 `resumeRecording()` on that instance to control recording explicitly.
 
+### Flushing before teardown
+
+In automated browser tests or before controlled teardown, pause recording first so no new DOM mutations are queued,
+then await `faro.api.flush()` so both the opening `Meta` + `FullSnapshot` checkpoint and any subsequent
+metadata-grouped incremental batches are acknowledged by the collector before closing the page or browser context:
+
+```typescript
+replay.pauseRecording();
+await faro.api.flush({ timeoutMs: 5_000 });
+```
+
 ## Supported Environments and Limitations
 
 Replay runs in browser pages, including the client-side portion of server-rendered applications. Initialize

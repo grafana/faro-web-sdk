@@ -7,14 +7,23 @@ import {
   noop,
   VERSION,
 } from '@grafana/faro-core';
-import type { Config, Patterns, PromiseBuffer, PromiseProducer, TransportItem } from '@grafana/faro-core';
+import type {
+  Config,
+  FlushFailureDetail,
+  FlushOptions,
+  Patterns,
+  PromiseBuffer,
+  PromiseProducer,
+  TransportItem,
+} from '@grafana/faro-core';
+import { createFlushDeliveryError, raceWithFlushTimeout, validateFlushTimeout } from '@grafana/faro-core/internal';
 
 import { getSessionManagerByConfig } from '../../instrumentations/session/sessionManager';
 import { getUserSessionUpdater } from '../../instrumentations/session/sessionManager/sessionManagerUtils';
 import { parseHttpDate } from '../../utils/httpDate';
 
 import { ReliableDeliveryQueue } from './deliveryQueue';
-import type { AttemptOutcome, DeliveryFailure, DeliveryReservation } from './deliveryQueue';
+import type { AttemptOutcome, DeliveryFailure, DeliveryOutcome, DeliveryReservation } from './deliveryQueue';
 import type { FetchTransportOptions } from './types';
 
 const DEFAULT_BUFFER_SIZE = 30;
@@ -58,6 +67,7 @@ export class FetchTransport extends BaseTransport {
   private readonly requestTimeoutMs: number;
   private readonly compressionEnabled: boolean;
   private readonly deliveryQueue: ReliableDeliveryQueue;
+  private readonly activeDeliveries = new Set<Promise<DeliveryOutcome>>();
 
   constructor(private readonly options: FetchTransportOptions) {
     super();
@@ -129,17 +139,72 @@ export class FetchTransport extends BaseTransport {
   }
 
   async send(items: TransportItem[]): Promise<void> {
-    const buffer = this.promiseBuffer;
-    if (buffer === this.defaultPromiseBuffer && buffer.add === this.defaultBufferAdd) {
-      await this.deliver(items);
+    const delivery = this.runSend(items);
+    this.activeDeliveries.add(delivery);
+    void delivery.then(() => {
+      this.activeDeliveries.delete(delivery);
+    });
+    await delivery;
+  }
+
+  async flush(options?: FlushOptions): Promise<void> {
+    const timeoutMs = validateFlushTimeout(options?.timeoutMs);
+    const covered = Array.from(this.activeDeliveries);
+    if (covered.length === 0) {
       return;
     }
 
+    const drain = Promise.all(covered).then((outcomes) => {
+      const failures: FlushFailureDetail[] = [];
+      for (const outcome of outcomes) {
+        if (outcome.kind === 'terminal') {
+          failures.push({
+            transport: this.name,
+            reason: outcome.reason ?? 'permanent-failure',
+            status: outcome.failure?.status,
+            attempts: outcome.attempts,
+            elapsedTimeMs: outcome.elapsedTimeMs,
+            error: outcome.failure?.error,
+          });
+        }
+      }
+
+      if (failures.length > 0) {
+        throw createFlushDeliveryError(failures);
+      }
+    });
+
+    await raceWithFlushTimeout(drain, timeoutMs);
+  }
+
+  private async runSend(items: TransportItem[]): Promise<DeliveryOutcome> {
+    const buffer = this.promiseBuffer;
+    if (buffer === this.defaultPromiseBuffer && buffer.add === this.defaultBufferAdd) {
+      return this.deliver(items);
+    }
+
     this.pendingCustomSends++;
+    let outcome: DeliveryOutcome | undefined;
     try {
-      await buffer.add(() => this.deliver(items));
+      await buffer.add(async () => {
+        outcome = await this.deliver(items);
+      });
+      return (
+        outcome ?? {
+          kind: 'terminal',
+          attempts: 0,
+          elapsedTimeMs: 0,
+          failure: { error: 'Custom promise buffer completed without delivering batch' },
+        }
+      );
     } catch (error) {
       this.logError('Permanent delivery failure', { error, attempts: 0, elapsedTimeMs: 0 });
+      return {
+        kind: 'terminal',
+        attempts: 0,
+        elapsedTimeMs: 0,
+        failure: { error },
+      };
     } finally {
       this.pendingCustomSends--;
     }
@@ -161,15 +226,22 @@ export class FetchTransport extends BaseTransport {
     }
   }
 
-  private async deliver(items: TransportItem[]): Promise<void> {
+  private async deliver(items: TransportItem[]): Promise<DeliveryOutcome> {
     const reservation = this.deliveryQueue.reserve();
     if (!reservation) {
+      const failure: DeliveryFailure = { error: 'Reliable delivery queue is full' };
       this.logError('Permanent delivery failure', {
-        error: 'Reliable delivery queue is full',
+        ...failure,
         attempts: 0,
         elapsedTimeMs: 0,
       });
-      return;
+      return {
+        kind: 'terminal',
+        attempts: 0,
+        elapsedTimeMs: 0,
+        failure,
+        reason: 'queue-full',
+      };
     }
 
     try {
@@ -188,8 +260,15 @@ export class FetchTransport extends BaseTransport {
           }
         );
       }
+      return outcome;
     } catch (error) {
       this.logError('Permanent delivery failure', { error, attempts: 0, elapsedTimeMs: 0 });
+      return {
+        kind: 'terminal',
+        attempts: 0,
+        elapsedTimeMs: 0,
+        failure: { error },
+      };
     } finally {
       reservation.release();
     }

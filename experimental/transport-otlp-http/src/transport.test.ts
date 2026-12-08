@@ -1,4 +1,5 @@
 import {
+  FlushError,
   initializeFaro,
   LogEvent,
   LogLevel,
@@ -552,5 +553,106 @@ describe('OtlpHttpTransport', () => {
     transport.send([logTransportItem]);
 
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  describe('flush()', () => {
+    it('awaits in-flight OTLP HTTP requests and enforces the delivery boundary', async () => {
+      let resolveFirst!: (value: { status: number }) => void;
+      let resolveSecond!: (value: { status: number }) => void;
+      fetch
+        .mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+        .mockImplementationOnce(() => new Promise((resolve) => (resolveSecond = resolve)));
+
+      const transport = new OtlpHttpTransport({
+        logsURL: 'https://www.example.com/v1/logs',
+      });
+      transport.internalLogger = mockInternalLogger;
+
+      void transport.send([logTransportItem]);
+      let firstFlushed = false;
+      const firstFlush = transport.flush({ timeoutMs: 5_000 }).then(() => {
+        firstFlushed = true;
+      });
+
+      // Sent after the first flush boundary was established.
+      void transport.send([logTransportItem]);
+      let secondFlushed = false;
+      const secondFlush = transport.flush({ timeoutMs: 5_000 }).then(() => {
+        secondFlushed = true;
+      });
+
+      await Promise.resolve();
+      expect(firstFlushed).toBe(false);
+      expect(secondFlushed).toBe(false);
+
+      resolveFirst({ status: 200 });
+      await firstFlush;
+      expect(firstFlushed).toBe(true);
+      expect(secondFlushed).toBe(false);
+
+      resolveSecond({ status: 202 });
+      await secondFlush;
+      expect(secondFlushed).toBe(true);
+    });
+
+    it('rejects on non-2xx collector responses, network failures, and rate-limit drops', async () => {
+      const transport = new OtlpHttpTransport({
+        logsURL: 'https://www.example.com/v1/logs',
+        defaultRateLimitBackoffMs: 5_000,
+      });
+      transport.internalLogger = mockInternalLogger;
+
+      fetch.mockImplementationOnce(() => Promise.resolve({ status: 500 }));
+      void transport.send([logTransportItem]);
+      await expect(transport.flush()).rejects.toMatchObject({
+        name: 'FlushError',
+        code: 'delivery-failed',
+        failures: [expect.objectContaining({ status: 500 })],
+      });
+
+      const networkError = new TypeError('network down');
+      fetch.mockImplementationOnce(() => Promise.reject(networkError));
+      void transport.send([logTransportItem]);
+      await expect(transport.flush()).rejects.toMatchObject({
+        name: 'FlushError',
+        code: 'delivery-failed',
+        failures: [expect.objectContaining({ error: networkError })],
+      });
+
+      jest.useFakeTimers();
+      fetch.mockImplementationOnce(() => Promise.resolve({ status: 429, headers: { get: () => '5' } }));
+      await transport.send([logTransportItem]);
+      await jest.advanceTimersByTimeAsync(0);
+
+      void transport.send([logTransportItem]);
+      await expect(transport.flush()).rejects.toMatchObject({
+        name: 'FlushError',
+        code: 'delivery-failed',
+        failures: [expect.objectContaining({ reason: 'rate-limited' })],
+      });
+    });
+
+    it('rejects with a timeout error without discarding queued requests', async () => {
+      jest.useFakeTimers();
+      let resolveFetch!: (value: { status: number }) => void;
+      fetch.mockImplementationOnce(() => new Promise((resolve) => (resolveFetch = resolve)));
+
+      const transport = new OtlpHttpTransport({
+        logsURL: 'https://www.example.com/v1/logs',
+      });
+      transport.internalLogger = mockInternalLogger;
+
+      void transport.send([logTransportItem]);
+      const timedOut = transport.flush({ timeoutMs: 100 }).catch((error) => error);
+      await jest.advanceTimersByTimeAsync(100);
+      const error = await timedOut;
+
+      expect(error).toBeInstanceOf(FlushError);
+      expect(error).toMatchObject({ code: 'timeout', timeoutMs: 100 });
+
+      const retryFlush = transport.flush({ timeoutMs: 5_000 });
+      resolveFetch({ status: 200 });
+      await expect(retryFlush).resolves.toBeUndefined();
+    });
   });
 });
