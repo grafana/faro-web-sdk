@@ -247,6 +247,42 @@ describe('parse', () => {
     );
     expect(scoped.rulesHash).not.toBe(shorthand.rulesHash);
   });
+
+  it("works on a private copy: editing the caller's document after parse() changes nothing", () => {
+    const base = { id: 'base', action: 'keep_session', baseRate: 0.05 };
+    const vip = {
+      id: 'vip',
+      trigger: { type: 'page_view', match: { view: '/checkout/*' } },
+      scope: { 'session.attributes.FI': 'acme' },
+      action: 'keep_session',
+    };
+    const input = { schema: SCHEMA, rules: [base, vip] };
+    const parsed = parse(input);
+    const hash = parsed.rulesHash;
+
+    // The caller keeps its object and edits it: the rate, a nested scope, a nested match, the list.
+    base.baseRate = 1;
+    vip.scope['session.attributes.FI'] = 'other';
+    vip.trigger.match.view = '*';
+    input.rules.push({ id: 'late', action: 'drop' } as never);
+
+    expect(parsed.rules.map((r) => r.rule.id)).toEqual(['base', 'vip']);
+    expect(parsed.rulesHash).toBe(hash);
+    const decision = decide(parsed, acme, SID_OUT);
+    expect(decision.verdict).toMatchObject({ inBaseSample: false, baseRate: 0.05, rulesHash: hash });
+    expect(decision.armed.map((r) => r.rule.id)).toEqual(['vip']);
+    expect(matchTrigger(decision.armed[0]!.rule.trigger!, { type: 'page_view', fields: { view: '/cart' } })).toBe(
+      false
+    );
+
+    // The parsed rules cannot be edited either.
+    expect(() => {
+      parsed.rules[0]!.rule.baseRate = 1;
+    }).toThrow(TypeError);
+
+    // Parsing again picks the edits up, as a different document.
+    expect(parse(input).rulesHash).not.toBe(hash);
+  });
 });
 
 describe('matching', () => {
@@ -291,6 +327,37 @@ describe('matching', () => {
     expect(matchTrigger(bad, { type: 'web_vital_threshold', fields: { metric: 'INP', value: '1' } })).toBe(false);
     expect(matchTrigger(bad, { type: 'web_vital_threshold', fields: { metric: 'INP', value: '99999' } })).toBe(false);
     expect(matchTrigger(inp, { type: 'web_vital_threshold', fields: { metric: 'INP', value: 'fast' } })).toBe(false);
+  });
+
+  it('matchTrigger: a blank or missing measurement never fires, a real zero does', () => {
+    const zero = { type: 'web_vital_threshold', match: { metric: 'CLS', threshold: '0' } };
+    const measured = (value: string) => ({ type: 'web_vital_threshold', fields: { metric: 'CLS', value } });
+    expect(matchTrigger(zero, measured('0'))).toBe(true);
+    expect(matchTrigger(zero, measured('0.25'))).toBe(true);
+    // Number('') and Number(' ') are both 0, which would pass a threshold of 0.
+    expect(matchTrigger(zero, measured(''))).toBe(false);
+    expect(matchTrigger(zero, measured('  '))).toBe(false);
+    expect(matchTrigger(zero, { type: 'web_vital_threshold', fields: { metric: 'CLS' } })).toBe(false);
+  });
+
+  it('matchers only read fields the map really has', () => {
+    // Every object inherits constructor and toString. They are not fields.
+    const event = { type: 'custom_event', fields: {} };
+    expect(matchTrigger({ type: 'custom_event', match: { constructor: '*' } }, event)).toBe(false);
+    expect(matchTrigger({ type: 'custom_event', match: { constructor: 'abc*' } }, event)).toBe(false);
+    expect(matchTrigger({ type: 'custom_event', match: { toString: '*' } }, event)).toBe(false);
+    expect(matchScope({ constructor: '*' }, {})).toBe(false);
+    expect(matchScope({ constructor: 'abc*' }, {})).toBe(false);
+    // A field that really has one of those names still matches.
+    expect(
+      matchTrigger(
+        { type: 'custom_event', match: { constructor: 'abc*' } },
+        { type: 'custom_event', fields: { constructor: 'abcdef' } }
+      )
+    ).toBe(true);
+    expect(matchScope({ constructor: 'x' }, { constructor: 'x' })).toBe(true);
+    // An event without a fields map matches nothing, instead of throwing.
+    expect(matchTrigger({ type: 'custom_event', match: { name: '*' } }, { type: 'custom_event' } as never)).toBe(false);
   });
 });
 
@@ -649,6 +716,97 @@ describe('serialize and restore', () => {
     expect(restoreSession(parsed, null)).toBeNull();
     expect(restoreSession(parsed, 'garbage')).toBeNull();
     expect(restoreSession(parsed, { v: 1, sessionId: SID_OUT, decision: { verdict: 'no' } })).toBeNull();
+  });
+
+  it('returns null for stored state that is not in the shape serialize() writes', () => {
+    const parsed = parse(DOC);
+    const pendingState = (pending: unknown, firedRuleIds: unknown = []) => ({
+      v: 1,
+      sessionId: SID_OUT,
+      decision: null,
+      firedRuleIds,
+      pending,
+    });
+    // A pending event without fields used to restore, then throw inside decide() and leave
+    // the session decided with nothing resolved.
+    expect(restoreSession(parsed, pendingState([{ type: 'custom_event' }]))).toBeNull();
+    expect(restoreSession(parsed, pendingState([{ type: 'error', fields: { value: 1 } }]))).toBeNull();
+    expect(restoreSession(parsed, pendingState([{ fields: {} }]))).toBeNull();
+    expect(restoreSession(parsed, pendingState('nope'))).toBeNull();
+    expect(restoreSession(parsed, pendingState([], [7]))).toBeNull();
+    expect(restoreSession(parsed, pendingState([{ type: 'error', fields: { value: 'ok' } }]))).not.toBeNull();
+
+    const s = createSession(parsed, SID_OUT);
+    s.decide(other);
+    const good = roundTrip(s);
+    expect(restoreSession(parsed, good)).not.toBeNull();
+    const withVerdict = (verdict: Record<string, unknown>) => ({ ...good, decision: { ...good.decision, verdict } });
+    const patches: Array<Record<string, unknown>> = [
+      { schema: 2 },
+      { inBaseSample: 'banana' },
+      { keptBy: 42 },
+      { keptBy: 'maybe' },
+      { keptByRule: 7 },
+      { baseRate: 2 },
+      { replayRate: 'x' },
+      { triggerRate: -1 },
+      { replayKept: null },
+      { keyU32: -1 },
+      { keyU32: 1.5 },
+      { keyU32: 2 ** 32 },
+    ];
+    for (const patch of patches) {
+      expect(restoreSession(parsed, withVerdict({ ...good.decision.verdict, ...patch }))).toBeNull();
+    }
+    // A verdict with most of its fields missing.
+    expect(restoreSession(parsed, withVerdict({ sessionId: SID_OUT, rulesHash: parsed.rulesHash }))).toBeNull();
+  });
+
+  it('a session that is not decided yet restores under a changed rules document and is decided by it', () => {
+    const base = { id: 'base', action: 'keep_session', baseRate: 0 };
+    const before = parse(doc([base]));
+    const after = parse(doc([base, { id: 'errors', trigger: { type: 'error' }, action: 'keep_session_and_replay' }]));
+    expect(after.rulesHash).not.toBe(before.rulesHash);
+
+    const s = createSession(before, SID_OUT);
+    s.observe({ type: 'error', fields: { value: 'early' } });
+
+    // The rules change before D. The error still happened, and the current rules judge it.
+    const r = restoreSession(after, roundTrip(s))!;
+    expect(r).not.toBeNull();
+    expect(r.pending).toHaveLength(1);
+    const { fired } = r.decide(chrome);
+    expect(fired.map((f) => f.ruleId)).toEqual(['errors']);
+    expect(r.verdict).toMatchObject({ keptBy: 'trigger', replayKept: true, rulesHash: after.rulesHash });
+
+    // Once it is decided, a changed document means a fresh start.
+    expect(restoreSession(before, roundTrip(r))).toBeNull();
+  });
+
+  it('does not re-arm a trigger this platform does not support', () => {
+    const rules = doc([
+      { id: 'base', action: 'keep_session', baseRate: 0 },
+      {
+        id: 'vital',
+        trigger: { type: 'web_vital_threshold', match: { metric: 'INP', threshold: '200' } },
+        action: 'keep_session',
+      },
+      { id: 'errors', trigger: { type: 'error' }, action: 'keep_session' },
+    ]);
+    const full = parse(rules);
+    const limited = parse(rules, new Set(['error']));
+    // Same document, so the same hash: the state passes the rulesHash check on both.
+    expect(limited.rulesHash).toBe(full.rulesHash);
+
+    const s = createSession(full, SID_OUT);
+    s.decide(chrome);
+    expect(s.decision!.armed.map((x) => x.rule.id)).toEqual(['vital', 'errors']);
+
+    const r = restoreSession(limited, roundTrip(s))!;
+    expect(r.decision!.armed.map((x) => x.rule.id)).toEqual(['errors']);
+    const slow = { type: 'web_vital_threshold', fields: { metric: 'INP', value: '500' } };
+    expect(r.observe(slow).fired).toEqual([]);
+    expect(r.observe({ type: 'error', fields: { value: 'boom' } }).fired.map((f) => f.ruleId)).toEqual(['errors']);
   });
 
   it('drops armed rule ids the document no longer has, instead of failing', () => {

@@ -42,9 +42,14 @@ const restored = restoreSession(doc, state); // null if the rules changed since;
 ## Command line
 
 ```sh
-npx faro-sampling validate rules.json   # parse, print warnings, exit 1 on an error
-npx faro-sampling hash rules.json       # the rulesHash the SDK stamps on verdicts
+# parse, print warnings, exit 1 on an error
+npx --package @grafana/faro-sampling faro-sampling validate rules.json
+# the rulesHash the SDK stamps on verdicts
+npx --package @grafana/faro-sampling faro-sampling hash rules.json
 ```
+
+Name the scoped package as above. A bare `npx faro-sampling` asks the registry for an unscoped package of that name,
+which is not this one.
 
 ## Semantics pinned by the tests
 
@@ -62,8 +67,13 @@ npx faro-sampling hash rules.json       # the rulesHash the SDK stamps on verdic
   base rate. A drop is final: nothing is armed. Trigger rules are unordered; every matching one is armed, and keep
   actions union. A scope-less rule without a trigger placed above other rules without a trigger makes them unreachable
   and produces a warning.
+- `parse()` works on a private, frozen copy of the document. Editing the object you passed in afterwards changes
+  nothing; parse again to pick up a change.
 - Unknown trigger types are inert with a warning, not errors. A `web_vital_threshold` whose `match.threshold` is not a
-  finite number is a parse error: `Number('200ms')` is NaN, and a NaN threshold would fire on every event.
+  finite number is a parse error: `Number('200ms')` is NaN, and a NaN threshold would fire on every event. An event
+  whose `value` is missing, blank or not a number never fires.
+- A match or a scope only reads fields the map really has. A field named like something every object inherits
+  (`constructor`, `toString`) is absent unless it was set.
 - Scope is matched once, at D, and never again. Events before D are queued and resolved at D against the armed set.
 - Each armed rule fires at most once per session; a `triggerRate` miss is remembered so repeated events do not re-roll.
 - `keptBy` moves `null -> trigger`, `sample -> both`; the first firing rule names `keptByRule` and `triggerRate`;
@@ -71,7 +81,10 @@ npx faro-sampling hash rules.json       # the rulesHash the SDK stamps on verdic
 - Rates are in [0, 1]. `baseRate: 0` means triggers only; `triggerRate: 0` never fires; `replayRate: 0` records no
   replay from the base rate.
 - `serialize()` / `restoreSession()`: a restored session keeps its verdict, armed set, fired rules and pending events.
-  State from a different rules document (`rulesHash` differs) restores as `null`.
+  A decided session whose state came from a different rules document (`rulesHash` differs) restores as `null`, and so
+  does state that is not in the shape `serialize()` writes. A session that is not decided yet carries no hash: it
+  restores under the current document, and its pending events are judged by that document at D. A trigger the current
+  platform does not support is not re-armed.
 
 ## Not here
 

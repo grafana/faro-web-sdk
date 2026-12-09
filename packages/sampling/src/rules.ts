@@ -119,6 +119,43 @@ function isFiniteNumberString(v: string): boolean {
 }
 
 /**
+ * A private, frozen copy of a JSON-shaped value: arrays, plain objects and primitives.
+ * parse() evaluates and hashes this copy, so the caller editing its own object afterwards
+ * cannot change decisions behind the rulesHash.
+ */
+function snapshot(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return Object.freeze(value.map(snapshot));
+  }
+  if (isRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) {
+      // defineProperty, so a key named __proto__ stays an ordinary own property.
+      Object.defineProperty(out, key, {
+        value: snapshot(value[key]),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    return Object.freeze(out);
+  }
+  return value;
+}
+
+/**
+ * Reads a field the map really has. Members every object inherits (constructor, toString)
+ * are not fields, and neither is a value that is not a string. A missing map has no fields.
+ */
+function ownString(map: Record<string, string> | undefined, key: string): string | undefined {
+  if (!isRecord(map) || !Object.prototype.hasOwnProperty.call(map, key)) {
+    return undefined;
+  }
+  const v: unknown = map[key];
+  return typeof v === 'string' ? v : undefined;
+}
+
+/**
  * Shape-validates a document and classifies each rule. Throws RuleDocumentError on a
  * malformed document (the SDK adapter turns that into a warning and falls back to keeping
  * everything, today's default). Unknown trigger types are not errors: the rule is kept,
@@ -129,10 +166,13 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
   if (!isRecord(input)) {
     throw new RuleDocumentError('rule document must be an object');
   }
-  if (input['schema'] !== SCHEMA) {
-    throw new RuleDocumentError(`unsupported schema ${String(input['schema'])}; expected ${SCHEMA}`);
+  // Everything below reads the copy: the rules that are evaluated and the rules that are
+  // hashed are the same objects, and nobody outside holds a reference to them.
+  const document = snapshot(input) as Record<string, unknown>;
+  if (document['schema'] !== SCHEMA) {
+    throw new RuleDocumentError(`unsupported schema ${String(document['schema'])}; expected ${SCHEMA}`);
   }
-  const rawRules = input['rules'];
+  const rawRules = document['rules'];
   if (!Array.isArray(rawRules)) {
     throw new RuleDocumentError('rules must be an array');
   }
@@ -218,7 +258,7 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
       if (trigger['match'] !== undefined && !isStringMap(trigger['match'])) {
         throw new RuleDocumentError(`${where}: trigger.match must be a map of string globs`);
       }
-      const numericField = NUMERIC_TRIGGERS[trigger['type']];
+      const numericField = ownString(NUMERIC_TRIGGERS, trigger['type']);
       if (numericField !== undefined && isStringMap(trigger['match'])) {
         const threshold = trigger['match'][numericField];
         if (threshold !== undefined && !isFiniteNumberString(threshold)) {
@@ -277,7 +317,7 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
     );
   }
 
-  return { rules, rulesHash: fnv1a64Hex(canonicalize(normalizeDocument(input))), warnings };
+  return { rules, rulesHash: fnv1a64Hex(canonicalize(normalizeDocument(document))), warnings };
 }
 
 /**
@@ -368,7 +408,7 @@ export function matchScope(scope: Record<string, string> | undefined, attributes
     return true;
   }
   for (const path of Object.keys(scope)) {
-    const v = attributes[path];
+    const v = ownString(attributes, path);
     if (v === undefined || !globMatch(scope[path]!, v)) {
       return false;
     }
@@ -391,18 +431,23 @@ export function matchTrigger(trigger: Trigger, event: SessionEvent): boolean {
   }
   for (const field of Object.keys(trigger.match)) {
     const pattern = trigger.match[field]!;
-    if (NUMERIC_TRIGGERS[trigger.type] === field) {
+    if (ownString(NUMERIC_TRIGGERS, trigger.type) === field) {
       // web_vital_threshold: { metric: "INP", threshold: "200" } fires when value >= threshold.
-      // parse() has already rejected a non-numeric threshold; the guard here is for a Trigger
-      // built by hand, so a NaN on either side never fires instead of always firing.
-      const value = Number(event.fields['value']);
-      const threshold = Number(pattern);
-      if (!Number.isFinite(value) || !Number.isFinite(threshold) || value < threshold) {
+      // Both sides have to be real numbers. A missing, blank or non-numeric value never
+      // fires: Number('') is 0, which would pass a threshold of 0. parse() has already
+      // rejected a bad threshold; the check here is for a Trigger built by hand.
+      const value = ownString(event.fields, 'value');
+      if (
+        value === undefined ||
+        !isFiniteNumberString(value) ||
+        !isFiniteNumberString(pattern) ||
+        Number(value) < Number(pattern)
+      ) {
         return false;
       }
       continue;
     }
-    const v = event.fields[field];
+    const v = ownString(event.fields, field);
     if (v === undefined || !globMatch(pattern, v)) {
       return false;
     }
@@ -566,26 +611,71 @@ export function createSession(doc: ParsedDocument, sessionId: string): Session {
   return buildSession(doc, sessionId, null, [], []);
 }
 
+function isSessionEvent(v: unknown): v is SessionEvent {
+  return isRecord(v) && typeof v['type'] === 'string' && isStringMap(v['fields']);
+}
+
+function isVerdict(v: unknown): v is Verdict {
+  if (!isRecord(v)) {
+    return false;
+  }
+  const keptBy = v['keptBy'];
+  const key = v['keyU32'];
+  return (
+    v['schema'] === SAMPLING_SCHEMA_VERSION &&
+    typeof v['sessionId'] === 'string' &&
+    typeof v['inBaseSample'] === 'boolean' &&
+    (keptBy === null || keptBy === 'sample' || keptBy === 'trigger' || keptBy === 'both') &&
+    (v['keptByRule'] === null || typeof v['keptByRule'] === 'string') &&
+    isRate(v['baseRate']) &&
+    (v['replayRate'] === null || isRate(v['replayRate'])) &&
+    (v['triggerRate'] === null || isRate(v['triggerRate'])) &&
+    typeof v['replayKept'] === 'boolean' &&
+    typeof v['rulesHash'] === 'string' &&
+    typeof key === 'number' &&
+    Number.isInteger(key) &&
+    key >= 0 &&
+    key <= 0xffffffff
+  );
+}
+
 /**
- * Rebuild a session from serialize() output. Returns null when the state was produced by a
- * different rules document (the rulesHash differs) or is not in a shape this version
- * understands; the adapter then starts a fresh session, which re-rolls under the new rules.
+ * Rebuild a session from serialize() output. The state comes back from browser storage, so
+ * nothing in it is trusted. Returns null when it is not in the shape this version writes
+ * (the pending events and the verdict's fields are checked), or when a decided session's
+ * state was produced by a different rules document (the rulesHash differs). The adapter then
+ * starts a fresh session, which re-rolls under the current rules.
+ *
+ * A session that is not decided yet carries no rulesHash. It restores under the current
+ * document, and its pending events are judged by that document at D: nothing was decided
+ * under the old one, and the events still happened.
+ *
+ * A trigger this platform does not support is not re-armed, even if the platform that saved
+ * the state had armed it.
  */
 export function restoreSession(doc: ParsedDocument, state: unknown): Session | null {
   if (!isRecord(state) || state['v'] !== 1 || typeof state['sessionId'] !== 'string') {
     return null;
   }
   const sessionId = state['sessionId'];
-  const pending = Array.isArray(state['pending']) ? (state['pending'] as SessionEvent[]) : [];
-  const firedRuleIds = Array.isArray(state['firedRuleIds']) ? (state['firedRuleIds'] as string[]) : [];
-  const raw = state['decision'];
-  if (raw === null || raw === undefined) {
-    return buildSession(doc, sessionId, null, firedRuleIds, pending);
-  }
-  if (!isRecord(raw) || !isRecord(raw['verdict']) || !Array.isArray(raw['armedRuleIds'])) {
+  // A malformed pending event would throw later, inside decide(), and leave the session
+  // decided with its pending events unresolved.
+  const pending: unknown = state['pending'] === undefined ? [] : state['pending'];
+  if (!Array.isArray(pending) || !pending.every(isSessionEvent)) {
     return null;
   }
-  const verdict = raw['verdict'] as unknown as Verdict;
+  const firedRuleIds: unknown = state['firedRuleIds'] === undefined ? [] : state['firedRuleIds'];
+  if (!Array.isArray(firedRuleIds) || !firedRuleIds.every((id: unknown) => typeof id === 'string')) {
+    return null;
+  }
+  const raw = state['decision'];
+  if (raw === null || raw === undefined) {
+    return buildSession(doc, sessionId, null, firedRuleIds as string[], pending as SessionEvent[]);
+  }
+  if (!isRecord(raw) || !isVerdict(raw['verdict']) || !Array.isArray(raw['armedRuleIds'])) {
+    return null;
+  }
+  const verdict = raw['verdict'];
   if (verdict.rulesHash !== doc.rulesHash || verdict.sessionId !== sessionId) {
     return null;
   }
@@ -593,7 +683,7 @@ export function restoreSession(doc: ParsedDocument, state: unknown): Session | n
   const armed: ParsedRule[] = [];
   for (const id of raw['armedRuleIds'] as unknown[]) {
     const r = typeof id === 'string' ? byId.get(id) : undefined;
-    if (r && r.kind === 'trigger') {
+    if (r && r.kind === 'trigger' && !r.inert) {
       armed.push(r);
     }
   }
@@ -604,7 +694,7 @@ export function restoreSession(doc: ParsedDocument, state: unknown): Session | n
     armed,
     verdict: { ...verdict },
   };
-  return buildSession(doc, sessionId, decision, firedRuleIds, pending);
+  return buildSession(doc, sessionId, decision, firedRuleIds as string[], pending as SessionEvent[]);
 }
 
 function buildSession(
