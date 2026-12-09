@@ -56,7 +56,8 @@ export interface DeliveryReservation {
  * A reservation counts against `bufferSize` for its full delivery lifecycle, including backoff and
  * redelivery. A batch that waits for redelivery therefore continues to occupy one admission slot.
  * When all slots are occupied, the queue declines new batches and keeps the batches it already
- * accepted. The concurrency limit separately controls how many attempts can execute at one time.
+ * accepted. The concurrency limit separately controls how many attempts can execute at one time,
+ * except after `flush()`, when every queued attempt starts at once.
  *
  * The caller owns the reservation and must release it in a `finally` block after preparation and
  * delivery finish. Release is idempotent so cleanup remains safe on every exit path. This module
@@ -211,7 +212,9 @@ export class ReliableDeliveryQueue {
       this.redeliveryTimer = undefined;
     }
 
-    while (this.inProgress < this.options.concurrency && this.attemptQueue.length > 0) {
+    // During unload a queued attempt never gets another turn once the page is gone, so the
+    // concurrency limit no longer applies. The keepalive budget still bounds what is sent.
+    while ((this.unloading || this.inProgress < this.options.concurrency) && this.attemptQueue.length > 0) {
       const now = this.options.getNow();
       const runnableIndex = this.attemptQueue.findIndex(
         ({ isRedelivery }) => this.unloading || !isRedelivery || now >= this.nextSendAt
