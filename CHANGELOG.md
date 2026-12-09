@@ -24,6 +24,16 @@
 - **core:** send telemetry that other listeners queue while the page is being hidden, such as spans that tracing
   exports when the page unloads
 
+## [2.16.1](https://github.com/grafana/faro-web-sdk/compare/v2.16.0...v2.16.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **security/critical/:** update dependency cross-spawn to v7.1.0 [security] ([#2402](https://github.com/grafana/faro-web-sdk/issues/2402)) ([907a316](https://github.com/grafana/faro-web-sdk/commit/907a3169c574f35d06e5bac75859b15c7f8eddb9))
+* **security/high/packages/react:** update dependency react-router-v8 to v8.5.1 [security] ([#2400](https://github.com/grafana/faro-web-sdk/issues/2400)) ([31574bf](https://github.com/grafana/faro-web-sdk/commit/31574bf6a0695409ba3289ff1469a190b57a17a8))
+* **security/medium/:** update dependency glob to v14.0.6 [security] ([#2401](https://github.com/grafana/faro-web-sdk/issues/2401)) ([66771a1](https://github.com/grafana/faro-web-sdk/commit/66771a17a148e5d07c739a07f3baf00aafcaed45))
+* **web-sdk:** bump ua-parser-js to 1.0.42 ([#2413](https://github.com/grafana/faro-web-sdk/issues/2413)) ([61fc1a7](https://github.com/grafana/faro-web-sdk/commit/61fc1a77ba0f33ac690625dfc67c9859daf89be3))
+
 ## [2.16.0](https://github.com/grafana/faro-web-sdk/compare/v2.15.0...v2.16.0) (2026-11-26)
 
 ### Features
