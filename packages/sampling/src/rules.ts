@@ -51,18 +51,22 @@ export interface RuleDocument {
 export type RuleKind = 'exclusion' | 'base_rate' | 'trigger';
 
 export interface ParsedRule {
-  rule: Rule;
-  kind: RuleKind;
+  readonly rule: Readonly<Rule>;
+  readonly kind: RuleKind;
   /** Position in the document. Rules without a trigger are evaluated in this order at D. */
-  index: number;
+  readonly index: number;
   /** A trigger rule naming a type this platform does not support. Never fires. */
-  inert: boolean;
+  readonly inert: boolean;
 }
 
+/**
+ * What parse() returns. Frozen all the way down: the rules that are evaluated are the rules
+ * that were hashed, and nothing can swap one out afterwards. To change the rules, parse again.
+ */
 export interface ParsedDocument {
-  rules: ParsedRule[];
-  rulesHash: string;
-  warnings: string[];
+  readonly rules: readonly ParsedRule[];
+  readonly rulesHash: string;
+  readonly warnings: readonly string[];
 }
 
 /** The v1 web trigger catalogue. Platforms pass their own set to parse(). */
@@ -284,7 +288,7 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
       }
     }
 
-    rules.push({ rule: raw as unknown as Rule, kind, index, inert });
+    rules.push(Object.freeze({ rule: raw as unknown as Rule, kind, index, inert }));
   });
 
   // One base rate per document, and it applies to every session. Scoped base rates were
@@ -317,7 +321,11 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
     );
   }
 
-  return { rules, rulesHash: fnv1a64Hex(canonicalize(normalizeDocument(document))), warnings };
+  return Object.freeze({
+    rules: Object.freeze(rules),
+    rulesHash: fnv1a64Hex(canonicalize(normalizeDocument(document))),
+    warnings: Object.freeze(warnings),
+  });
 }
 
 /**

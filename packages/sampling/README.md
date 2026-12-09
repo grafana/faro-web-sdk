@@ -32,7 +32,9 @@ session.verdict; // sessionId, inBaseSample, keptBy, keptByRule, baseRate, repla
 // triggerRate, replayKept, rulesHash, keyU32
 
 const state = session.serialize(); // plain JSON, persist it with the session
-const restored = restoreSession(doc, state); // null if the rules changed since; start a fresh session then
+const restored = restoreSession(doc, state);
+// null when a decided session's rules changed since, or when the state cannot be read: start a fresh session then.
+// A session that is not decided yet restores under the current rules and is decided by them.
 ```
 
 `Attributes` is a flat map of dotted paths (`session.attributes.FI`, `browser.userAgent`, `app.version`).
@@ -67,8 +69,8 @@ which is not this one.
   base rate. A drop is final: nothing is armed. Trigger rules are unordered; every matching one is armed, and keep
   actions union. A scope-less rule without a trigger placed above other rules without a trigger makes them unreachable
   and produces a warning.
-- `parse()` works on a private, frozen copy of the document. Editing the object you passed in afterwards changes
-  nothing; parse again to pick up a change.
+- `parse()` works on a private, frozen copy of the document, and what it returns is frozen too. Editing the object you
+  passed in, or the parsed document, changes nothing; parse again to pick up a change.
 - Unknown trigger types are inert with a warning, not errors. A `web_vital_threshold` whose `match.threshold` is not a
   finite number is a parse error: `Number('200ms')` is NaN, and a NaN threshold would fire on every event. An event
   whose `value` is missing, blank or not a number never fires.

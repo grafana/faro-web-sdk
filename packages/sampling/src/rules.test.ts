@@ -275,10 +275,28 @@ describe('parse', () => {
       false
     );
 
-    // The parsed rules cannot be edited either.
+    // What parse() returned cannot be edited either: not a rule's fields, not the entry
+    // around it, not the list, not the hash.
     expect(() => {
-      parsed.rules[0]!.rule.baseRate = 1;
+      (parsed.rules[0]!.rule as { baseRate?: number }).baseRate = 1;
     }).toThrow(TypeError);
+    expect(() => {
+      (parsed.rules[0] as { rule: unknown }).rule = { id: 'base', action: 'keep_session', baseRate: 1 };
+    }).toThrow(TypeError);
+    expect(() => {
+      (parsed.rules as unknown[])[0] = parsed.rules[1];
+    }).toThrow(TypeError);
+    expect(() => {
+      (parsed.rules as unknown[]).push(parsed.rules[1]);
+    }).toThrow(TypeError);
+    expect(() => {
+      (parsed as { rulesHash: string }).rulesHash = 'something-else';
+    }).toThrow(TypeError);
+    expect(decide(parsed, acme, SID_OUT).verdict).toMatchObject({
+      inBaseSample: false,
+      baseRate: 0.05,
+      rulesHash: hash,
+    });
 
     // Parsing again picks the edits up, as a different document.
     expect(parse(input).rulesHash).not.toBe(hash);
