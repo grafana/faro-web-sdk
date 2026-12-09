@@ -4,6 +4,8 @@
 
 ### Features
 
+- **web-sdk:** retain session replay batches within bounded request, byte, and retry-horizon limits during extended
+  backoff and emit explicit payload-free exhaustion outcomes
 - **replay:** expose `maskTextFn` for custom text masking in snapshots and text changes
 - **web-sdk:** enable navigation instrumentation by default. Pass `trackNavigation: false` to
   `getWebInstrumentations()` or omit `NavigationInstrumentation` from a custom `instrumentations` array to disable it.
