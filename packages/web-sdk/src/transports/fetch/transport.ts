@@ -5,17 +5,18 @@ import {
   genShortID,
   getTransportBody,
   noop,
+  TransportItemType,
   VERSION,
 } from '@grafana/faro-core';
-import type { Config, Patterns, PromiseBuffer, PromiseProducer, TransportItem } from '@grafana/faro-core';
+import type { Config, EventEvent, Patterns, PromiseBuffer, PromiseProducer, TransportItem } from '@grafana/faro-core';
 
 import { getSessionManagerByConfig } from '../../instrumentations/session/sessionManager';
 import { getUserSessionUpdater } from '../../instrumentations/session/sessionManager/sessionManagerUtils';
 import { parseHttpDate } from '../../utils/httpDate';
 
 import { ReliableDeliveryQueue } from './deliveryQueue';
-import type { AttemptOutcome, DeliveryFailure, DeliveryReservation } from './deliveryQueue';
-import type { FetchTransportOptions } from './types';
+import type { AttemptOutcome, DeliveryClass, DeliveryFailure, DeliveryReservation } from './deliveryQueue';
+import type { FetchTransportOptions, ReplayDeliveryExhaustion } from './types';
 
 const DEFAULT_BUFFER_SIZE = 30;
 const DEFAULT_CONCURRENCY = 5;
@@ -23,9 +24,15 @@ const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_INITIAL_BACKOFF_MS = 1000;
 const DEFAULT_MAX_BACKOFF_MS = 30000;
 const DEFAULT_BACKOFF_MULTIPLIER = 2;
+const DEFAULT_REPLAY_MAX_REQUESTS = 50;
+const DEFAULT_REPLAY_MAX_BYTES = 5 * 1024 * 1024;
+const DEFAULT_REPLAY_MAX_RETRY_DURATION_MS = 120000;
+const DEFAULT_REPLAY_MAX_ATTEMPTS = 15;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
+const REPLAY_EVENT_NAME_PREFIX = 'faro.session_recording.';
 const RETRYABLE_STATUS_CODES = new Set([408, 425, 429, 500, 502, 503, 504]);
 const WAIT_INTERVAL_STATUS_CODES = new Set([429, 503]);
+const RATE_LIMITED_STATUS_CODE = 429;
 const BEACON_BODY_SIZE_LIMIT = 60000;
 const MAX_KEEPALIVE_REQUESTS = 9;
 const ACCEPTED = 202;
@@ -41,6 +48,15 @@ class RequestTimeoutError extends Error {}
 
 function getBodyByteSize(body: string): number {
   return typeof TextEncoder === 'undefined' ? body.length : new TextEncoder().encode(body).byteLength;
+}
+
+function isReplayCriticalBatch(items: TransportItem[]): boolean {
+  return items.some(
+    (item) =>
+      item.type === TransportItemType.EVENT &&
+      typeof (item.payload as Partial<EventEvent> | undefined)?.name === 'string' &&
+      (item.payload as EventEvent).name.startsWith(REPLAY_EVENT_NAME_PREFIX)
+  );
 }
 
 export class FetchTransport extends BaseTransport {
@@ -75,15 +91,31 @@ export class FetchTransport extends BaseTransport {
       this.logWarn('AbortController is unavailable. Requests will be sent without the configured timeout.');
     }
 
+    const retryInitialBackoffMs =
+      options.retry?.initialBackoffMs ?? options.defaultRateLimitBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
+    const retryMaxBackoffMs = options.retry?.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
+    const retryBackoffMultiplier = options.retry?.backoffMultiplier ?? DEFAULT_BACKOFF_MULTIPLIER;
+
     this.deliveryQueue = new ReliableDeliveryQueue({
       bufferSize: options.bufferSize ?? DEFAULT_BUFFER_SIZE,
       concurrency: options.concurrency ?? DEFAULT_CONCURRENCY,
       retry: {
         maxAttempts: options.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
-        initialBackoffMs:
-          options.retry?.initialBackoffMs ?? options.defaultRateLimitBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS,
-        maxBackoffMs: options.retry?.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS,
-        backoffMultiplier: options.retry?.backoffMultiplier ?? DEFAULT_BACKOFF_MULTIPLIER,
+        initialBackoffMs: retryInitialBackoffMs,
+        maxBackoffMs: retryMaxBackoffMs,
+        backoffMultiplier: retryBackoffMultiplier,
+      },
+      replay: {
+        maxRequests: Math.max(0, options.replayRetention?.maxRequests ?? DEFAULT_REPLAY_MAX_REQUESTS),
+        maxBytes: Math.max(0, options.replayRetention?.maxBytes ?? DEFAULT_REPLAY_MAX_BYTES),
+        maxRetryDurationMs: Math.max(
+          0,
+          options.replayRetention?.maxRetryDurationMs ?? DEFAULT_REPLAY_MAX_RETRY_DURATION_MS
+        ),
+        maxAttempts: Math.max(1, options.replayRetention?.maxAttempts ?? DEFAULT_REPLAY_MAX_ATTEMPTS),
+        initialBackoffMs: Math.max(0, options.replayRetention?.initialBackoffMs ?? retryInitialBackoffMs),
+        maxBackoffMs: Math.max(0, options.replayRetention?.maxBackoffMs ?? retryMaxBackoffMs),
+        backoffMultiplier: Math.max(1, options.replayRetention?.backoffMultiplier ?? retryBackoffMultiplier),
       },
       getNow: this.getNow,
       getRandom: options.getRandom ?? Math.random,
@@ -162,36 +194,86 @@ export class FetchTransport extends BaseTransport {
   }
 
   private async deliver(items: TransportItem[]): Promise<void> {
-    const reservation = this.deliveryQueue.reserve();
+    const replayCritical = isReplayCriticalBatch(items);
+    const deliveryClass: DeliveryClass = replayCritical ? 'replay' : 'default';
+    const reservation = this.deliveryQueue.reserve(deliveryClass);
     if (!reservation) {
-      this.logError('Permanent delivery failure', {
-        error: 'Reliable delivery queue is full',
-        attempts: 0,
-        elapsedTimeMs: 0,
-      });
+      if (replayCritical) {
+        this.reportReplayExhaustion({
+          reason: 'replay-buffer-full',
+          attempts: 0,
+          elapsedTimeMs: 0,
+          ...this.deliveryQueue.getReplayBufferStats(),
+        });
+      } else {
+        this.logError('Permanent delivery failure', {
+          error: 'Reliable delivery queue is full',
+          attempts: 0,
+          elapsedTimeMs: 0,
+        });
+      }
       return;
     }
 
+    let batchBytes: number | undefined;
+    let replayExhaustion: ReplayDeliveryExhaustion | undefined;
     try {
       const prepared = await this.prepareRequest(items);
-      const outcome = await reservation.deliver((attemptsRemaining, unloading) =>
-        this.performAttempt(prepared, attemptsRemaining, unloading)
-      );
-      if (outcome.kind === 'terminal') {
-        this.logError(
-          outcome.reason === 'retries-exhausted' ? 'Delivery retries exhausted' : 'Permanent delivery failure',
-          {
-            ...outcome.failure,
-            reason: outcome.reason,
+      batchBytes = prepared.bodySize;
+
+      if (replayCritical && !reservation.reserveBytes(prepared.bodySize)) {
+        reservation.release();
+        replayExhaustion = {
+          reason: 'replay-byte-limit-exceeded',
+          attempts: 0,
+          elapsedTimeMs: 0,
+          batchBytes,
+          ...this.deliveryQueue.getReplayBufferStats(),
+        };
+      } else {
+        const outcome = await reservation.deliver((attemptsRemaining, unloading) =>
+          this.performAttempt(prepared, attemptsRemaining, unloading)
+        );
+        if (outcome.kind === 'exhausted') {
+          reservation.release();
+          replayExhaustion = {
+            reason: outcome.reason ?? 'retry-horizon-exceeded',
             attempts: outcome.attempts,
             elapsedTimeMs: outcome.elapsedTimeMs,
-          }
-        );
+            ...(outcome.failure?.status !== undefined ? { status: outcome.failure.status } : {}),
+            ...(outcome.failure?.error !== undefined ? { error: outcome.failure.error } : {}),
+            batchBytes,
+            ...this.deliveryQueue.getReplayBufferStats(),
+          };
+        } else if (outcome.kind === 'terminal') {
+          this.logError(
+            outcome.reason === 'retries-exhausted' ? 'Delivery retries exhausted' : 'Permanent delivery failure',
+            {
+              ...outcome.failure,
+              reason: outcome.reason,
+              attempts: outcome.attempts,
+              elapsedTimeMs: outcome.elapsedTimeMs,
+            }
+          );
+        }
       }
     } catch (error) {
       this.logError('Permanent delivery failure', { error, attempts: 0, elapsedTimeMs: 0 });
     } finally {
       reservation.release();
+    }
+
+    if (replayExhaustion) {
+      this.reportReplayExhaustion(replayExhaustion);
+    }
+  }
+
+  private reportReplayExhaustion(exhaustion: ReplayDeliveryExhaustion): void {
+    this.logError('Replay delivery exhausted', exhaustion);
+    try {
+      this.options.replayRetention?.onExhausted?.(exhaustion);
+    } catch (error) {
+      this.logWarn('Replay exhaustion callback failed', error);
     }
   }
 
@@ -284,6 +366,7 @@ export class FetchTransport extends BaseTransport {
         failure,
         attemptsMade,
         retryAfterMs: WAIT_INTERVAL_STATUS_CODES.has(response.status) ? this.getRetryAfterDelayMs(response) : undefined,
+        rateLimited: response.status === RATE_LIMITED_STATUS_CODE,
       };
     } catch (error) {
       const failure: DeliveryFailure = { error };

@@ -32,6 +32,9 @@ export type {
   FetchTransportOptions,
   FetchTransportRequestOptions,
   RandomFn,
+  ReplayDeliveryExhaustion,
+  ReplayExhaustionReason,
+  ReplayRetentionOptions,
   RetryOptions,
 } from './transports';
 
