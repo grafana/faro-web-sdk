@@ -1,4 +1,4 @@
-import { EventEvent, TransportItem, TransportItemType } from '@grafana/faro-core';
+import { EventEvent, type TraceEvent, TransportItem, TransportItemType } from '@grafana/faro-core';
 import { mockInternalLogger } from '@grafana/faro-core/src/testUtils';
 
 import { OtelPayload } from './OtelPayload';
@@ -136,7 +136,7 @@ describe('OtelPayload', () => {
         //…
       },
     },
-  };
+  } satisfies TransportItem<TraceEvent>;
 
   it('Creates an instance with empty OtelPayload', () => {
     const otelPayload = new OtelPayload({ internalLogger: mockInternalLogger });
