@@ -1,7 +1,7 @@
 {
   "name": "@grafana/faro-sampling",
   "packageManager": "yarn@4.18.1",
-  "version": "2.12.1",
+  "version": "2.16.0",
   "description": "Adaptive sampling rules engine for Faro: parse a rules document, decide once per session, arm triggers, produce the sampling verdict. Platform neutral, no Faro dependency.",
   "keywords": [
     "observability",
