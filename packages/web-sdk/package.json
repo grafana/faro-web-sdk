@@ -1,7 +1,7 @@
 {
   "name": "@grafana/faro-web-sdk",
   "packageManager": "yarn@4.18.1",
-  "version": "2.12.1",
+  "version": "2.16.0",
   "description": "Faro instrumentations, metas, transports for web.",
   "keywords": [
     "observability",
@@ -39,6 +39,7 @@
     "quality": "run-s 'quality:*'",
     "quality:typecheck": "tsc -p tsconfig.typecheck.json",
     "quality:test": "jest",
+    "quality:test:coverage": "jest --coverage",
     "quality:format": "prettier --cache --cache-location=../../.cache/prettier/webSdk --ignore-path ../../.prettierignore -w \"./**/*.{js,jsx,ts,tsx,css,scss,md,yaml,yml,json}\"",
     "quality:lint": "run-s quality:lint:eslint quality:lint:prettier quality:lint:md",
     "quality:lint:eslint": "eslint --cache --cache-location ../../.cache/eslint/webSdk \"./**/*.{js,jsx,ts,tsx}\"",
@@ -50,12 +51,12 @@
     "quality:circular-deps": "madge --circular ."
   },
   "dependencies": {
-    "@grafana/faro-core": "^2.12.1",
-    "ua-parser-js": "1.0.41",
+    "@grafana/faro-core": "^2.16.0",
+    "ua-parser-js": "1.0.42",
     "web-vitals": "^6.0.0"
   },
   "devDependencies": {
-    "@types/node": "24.19.1",
+    "@types/node": "24.19.2",
     "@types/ua-parser-js": "0.7.39",
     "user-agent-data-types": "0.4.3"
   },

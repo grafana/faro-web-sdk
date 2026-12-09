@@ -47,6 +47,11 @@ the [README.md][faro-web-sdk-readme] for more information.
 [@grafana/faro-web-tracing][faro-web-tracing] provides implementation for tracing web applications. See the
 [README.md][faro-web-tracing-readme] for more information.
 
+### Session Replay
+
+[@grafana/faro-instrumentation-replay][faro-replay] records browser sessions with rrweb. Add it explicitly to
+the SDK's `instrumentations` array. See the [README.md][faro-replay-readme] for configuration and privacy defaults.
+
 ### Sampling
 
 [@grafana/faro-sampling][faro-sampling] is the adaptive sampling rules engine: it parses a rules document, decides
@@ -69,6 +74,8 @@ once per session and produces the sampling verdict. Platform neutral, no Faro de
 [faro-quick-start]: ./docs/sources/tutorials/quick-start-browser.md
 [faro-react]: ./packages/react
 [faro-react-readme]: ./packages/react/README.md
+[faro-replay]: ./packages/instrumentation-replay
+[faro-replay-readme]: ./packages/instrumentation-replay/README.md
 [faro-sampling]: ./packages/sampling
 [faro-sampling-readme]: ./packages/sampling/README.md
 [faro-supported-environments]: https://grafana.com/docs/grafana-cloud/monitor-applications/frontend-observability/introduction/supported-environments/

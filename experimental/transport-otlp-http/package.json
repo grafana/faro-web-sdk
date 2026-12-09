@@ -1,7 +1,7 @@
 {
   "name": "@grafana/faro-transport-otlp-http",
   "packageManager": "yarn@4.18.1",
-  "version": "2.12.1",
+  "version": "2.16.0",
   "description": "Faro transport which converts the Faro data model to the Otlp data model.",
   "keywords": [
     "observability",
@@ -37,6 +37,7 @@
     "quality": "run-s 'quality:*'",
     "quality:typecheck": "tsc -p tsconfig.typecheck.json",
     "quality:test": "jest",
+    "quality:test:coverage": "jest --coverage",
     "quality:format": "prettier --cache --cache-location=../../.cache/prettier/transportOtlpHttp --ignore-path ../../.prettierignore -w \"./**/*.{js,jsx,ts,tsx,css,scss,md,yaml,yml,json}\"",
     "quality:lint": "run-s quality:lint:eslint quality:lint:prettier quality:lint:md",
     "quality:lint:eslint": "eslint --cache --cache-location ../../.cache/eslint/transportOtlpHttp \"./**/*.{js,jsx,ts,tsx}\"",
@@ -51,8 +52,8 @@
     "access": "public"
   },
   "dependencies": {
-    "@grafana/faro-core": "^2.12.1",
-    "@opentelemetry/otlp-transformer": "^0.222.0",
+    "@grafana/faro-core": "^2.16.0",
+    "@opentelemetry/otlp-transformer": "^0.223.0",
     "@opentelemetry/semantic-conventions": "^1.28.0"
   }
 }

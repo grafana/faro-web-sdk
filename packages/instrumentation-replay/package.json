@@ -1,7 +1,7 @@
 {
   "name": "@grafana/faro-instrumentation-replay",
   "packageManager": "yarn@4.18.1",
-  "version": "2.12.1",
+  "version": "2.16.0",
   "description": "Faro instrumentation for session replay with rrweb",
   "keywords": [
     "observability",
@@ -18,7 +18,7 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/grafana/faro-web-sdk.git",
-    "directory": "experimental/instrumentation-replay"
+    "directory": "packages/instrumentation-replay"
   },
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.js",
@@ -36,6 +36,7 @@
     "quality": "run-s 'quality:*'",
     "quality:typecheck": "tsc -p tsconfig.typecheck.json",
     "quality:test": "jest",
+    "quality:test:coverage": "jest --coverage",
     "quality:format": "prettier --cache --cache-location=../../.cache/prettier/webSessionReplay --ignore-path ../../.prettierignore -w \"./**/*.{js,jsx,ts,tsx,css,scss,md,yaml,yml,json}\"",
     "quality:lint": "run-s quality:lint:eslint quality:lint:prettier quality:lint:md",
     "quality:lint:eslint": "eslint --cache --cache-location ../../.cache/eslint/webSessionReplay \"./**/*.{js,jsx,ts,tsx}\"",
@@ -47,9 +48,9 @@
     "quality:circular-deps": "madge --circular ."
   },
   "dependencies": {
-    "@grafana/faro-core": "^2.12.1",
-    "@grafana/rrweb": "2.0.0-grafana.2",
-    "@grafana/rrweb-types": "2.0.0-grafana.2"
+    "@grafana/faro-core": "^2.16.0",
+    "@grafana/rrweb": "2.0.0-grafana.3",
+    "@grafana/rrweb-types": "2.0.0-grafana.3"
   },
   "publishConfig": {
     "access": "public"

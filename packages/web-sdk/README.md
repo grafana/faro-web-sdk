@@ -18,7 +18,27 @@ Alternatively, you can use the CDN version of the library. See [use cdn library]
 - web-vitals - captures performance metrics reported by web vitals API
 - session - sends session start event
 - view - sends view changed event
+- navigation - captures soft navigations and reports their URL changes and durations
 - frustration - sends an event for each rage click, dead click and error click, but not for ordinary clicks
+
+Navigation instrumentation is enabled by default. To disable it, pass `trackNavigation: false` to
+`getWebInstrumentations()` when supplying custom instrumentations, or provide a custom `instrumentations` array without
+`NavigationInstrumentation`.
+
+Frustration instrumentation thresholds can be changed with the `frustrationInstrumentation` option. Values that are
+not set keep their defaults:
+
+```ts
+initializeFaro({
+  // ...
+  frustrationInstrumentation: {
+    burstMaxGapMs: 1000, // max time between clicks of one burst, and the time window for a rage click
+    burstMaxRadiusPx: 100, // max distance between clicks of one burst
+    rageClickThreshold: 3, // clicks within burstMaxGapMs that make a rage click
+    responseWindowMs: 100, // page activity later than this after a click does not count as a response
+  },
+});
+```
 
 ## Metas
 
