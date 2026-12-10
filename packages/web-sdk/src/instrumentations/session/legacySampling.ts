@@ -37,6 +37,9 @@ export const samplingDecision: { isSampled: typeof isSampled } = { isSampled };
 /** Keep the existing samplingRate and sampler contract until the rules adapter is installed. */
 export function registerLegacySampling(context: SessionContext): () => void {
   const internal = getInternalMetas(context.metas);
+  // Reserve ownership before registering a listener. A conflicting adapter must
+  // not leave behind a legacy listener that changes its sampling decisions.
+  const removeInterceptor = internal.setInterceptor((item, next) => next(item));
   const removeListener = internal.addSessionCreatedListener(({ session, reason }) => {
     const userSession = session as FaroUserSession;
     const stored = userSession.sampling as LegacyVerdict | undefined;
@@ -57,10 +60,6 @@ export function registerLegacySampling(context: SessionContext): () => void {
     userSession.sessionMeta.attributes ??= {};
     userSession.sessionMeta.attributes['isSampled'] = String(verdict.kept);
   });
-
-  // The legacy filter runs after config.beforeSend. Reserve the interceptor so
-  // a rules adapter cannot silently replace the legacy owner of sampling.
-  const removeInterceptor = internal.setInterceptor((item, next) => next(item));
 
   return () => {
     removeListener();

@@ -12,4 +12,6 @@ export {
 
 export type { FaroUserSession } from './types';
 
+export { isSampled } from '../legacySampling';
+
 export { getSessionManagerByConfig } from './getSessionManagerByConfig';

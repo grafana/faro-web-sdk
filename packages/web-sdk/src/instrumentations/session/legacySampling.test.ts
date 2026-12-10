@@ -3,6 +3,7 @@ import { getInternalMetas } from '@grafana/faro-core/internal';
 import { mockConfig, MockTransport } from '@grafana/faro-core/src/testUtils';
 
 import { SessionInstrumentation } from './instrumentation';
+import { registerLegacySampling } from './legacySampling';
 import { SESSION_INACTIVITY_TIME, STORAGE_KEY } from './sessionManager';
 
 describe('legacy sampling bridge', () => {
@@ -65,6 +66,23 @@ describe('legacy sampling bridge', () => {
       faro.instrumentations.remove(instrumentation);
     } finally {
       writes.mockRestore();
+    }
+  });
+
+  it('does not register a sampling listener when another interceptor owns the hook', () => {
+    const faro = initializeFaro(mockConfig());
+    const internal = getInternalMetas(faro.metas);
+    const release = internal.setInterceptor((item, next) => next(item));
+    const session = { sessionId: 'adapter-owned', sampling: { outcome: 'pending' } };
+
+    try {
+      expect(() => registerLegacySampling(faro)).toThrow('already installed');
+      internal.notifySessionCreated(session, 'start');
+      expect(session.sampling).toEqual({ outcome: 'pending' });
+      expect(session).not.toHaveProperty('isSampled');
+      expect(session).not.toHaveProperty('sessionMeta');
+    } finally {
+      release();
     }
   });
 
