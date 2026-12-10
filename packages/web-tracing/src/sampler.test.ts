@@ -1,7 +1,8 @@
-import { mockConfig } from '@grafana/faro-core/src/testUtils';
-import { getInternalMetas } from '@grafana/faro-core/src/internal';
-import { initializeFaro } from '@grafana/faro-core/src/initialize';
 import { SamplingDecision } from '@opentelemetry/sdk-trace-web';
+
+import { initializeFaro } from '@grafana/faro-core/src/initialize';
+import { getInternalMetas } from '@grafana/faro-core/src/internal';
+import { mockConfig } from '@grafana/faro-core/src/testUtils';
 
 import { getSamplingDecision, isSessionSampled } from './sampler';
 
