@@ -5,6 +5,14 @@ This package provides tools for integrating [OpenTelemetry][opentelemetry-js] ba
 
 See [quick start document][quick-start] for instructions how to set up and use.
 
+## Build target
+
+The fetch and XHR instrumentations this package registers extend OpenTelemetry classes, and both
+packages publish ES2015 output for CommonJS and ESM. A build that downlevels the published code to
+ES5 fails at runtime with `Class constructor XMLHttpRequestInstrumentation cannot be invoked without
+'new'`. Target ES2015 or later, or exclude `@grafana/faro-*` and `@opentelemetry/*` from the
+transpilation step.
+
 ## Multiple Faro instances on one page (micro-frontends)
 
 OpenTelemetry allows only a single global tracer provider, propagator and context manager per
