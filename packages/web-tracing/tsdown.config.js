@@ -6,5 +6,5 @@ module.exports = getTsdownConfigBase({
   bundleExternals: {
     '@grafana/faro-web-sdk': 'GrafanaFaroWebSdk',
   },
-  bundleInlines: [/^@opentelemetry\//],
+  bundleInlines: [/^@grafana\/faro-core\/internal$/, /^@opentelemetry\//],
 });
