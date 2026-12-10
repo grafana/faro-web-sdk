@@ -26,6 +26,11 @@
         {
           "type": "json",
           "path": "packages/web-tracing/package.json",
+          "jsonpath": "$['dependencies']['@grafana/faro-core']"
+        },
+        {
+          "type": "json",
+          "path": "packages/web-tracing/package.json",
           "jsonpath": "$['dependencies']['@grafana/faro-web-sdk']"
         },
         { "type": "json", "path": "packages/react/package.json", "jsonpath": "$.version" },

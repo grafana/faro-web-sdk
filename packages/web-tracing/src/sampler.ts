@@ -5,9 +5,9 @@ import { getInternalMetas } from '@grafana/faro-core/internal';
 import type { Metas, MetaSession } from '@grafana/faro-web-sdk';
 
 export function isSessionSampled(sessionMeta: MetaSession = {}, metas?: Metas): boolean {
-  const sampling = sessionMeta.id && metas ? getInternalMetas(metas).getSessionSampling(sessionMeta.id) : undefined;
-  const kept = (sampling as { kept?: boolean } | undefined)?.kept;
-  return kept ?? sessionMeta.attributes?.['isSampled'] === 'true';
+  const sampling =
+    sessionMeta.id && metas ? getInternalMetas(metas).getSessionSamplingState(sessionMeta.id) : undefined;
+  return sampling?.outcome === 'kept' || (sampling === undefined && sessionMeta.attributes?.['isSampled'] === 'true');
 }
 
 export function getSamplingDecision(sessionMeta: MetaSession = {}, metas?: Metas): SamplingDecision {

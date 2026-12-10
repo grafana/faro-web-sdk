@@ -280,7 +280,7 @@ describe('prerendered sessions', () => {
     const session = faro.api.getSession();
     expect(session).toEqual({
       id: 'activated-session',
-      attributes: { configured: 'kept', stored: 'kept', custom: 'pending', shared: 'pending' },
+      attributes: { configured: 'kept', stored: 'kept', custom: 'pending', shared: 'pending', isSampled: 'true' },
       overrides: { serviceName: 'checkout-service', geoLocationTrackingEnabled: true },
     });
     expect(JSON.parse(storage.getItem(STORAGE_KEY)!).sessionMeta).toEqual(session);
@@ -301,7 +301,7 @@ describe('prerendered sessions', () => {
 
     expect(faro.api.getSession()).toEqual({
       id: 'manual-session',
-      attributes: { custom: 'kept' },
+      attributes: { custom: 'kept', isSampled: 'true' },
       overrides: { serviceName: 'manual-service' },
     });
     expect(events().map((item) => item.payload.name)).toEqual(['session_start']);
@@ -353,7 +353,7 @@ describe('prerendered sessions', () => {
 
     expect(faro.api.getSession()).toEqual({
       id: 'stored-session',
-      attributes: { shared: 'stored' },
+      attributes: { shared: 'stored', isSampled: 'true' },
       overrides: { serviceName: 'checkout-service', geoLocationTrackingEnabled: true },
     });
   });
@@ -495,7 +495,7 @@ describe('prerendered sessions', () => {
 
       expect(faro.api.getSession()).toEqual({
         id: 'explicit-session',
-        attributes: { custom: 'preserved' },
+        attributes: { custom: 'preserved', isSampled: 'true' },
         overrides: { serviceName: 'checkout' },
       });
       expect(events().map((item) => [item.payload.name, item.meta.session?.id])).toEqual([

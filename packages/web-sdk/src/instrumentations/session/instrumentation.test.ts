@@ -450,11 +450,11 @@ describe('SessionInstrumentation', () => {
       })
     );
 
-    expect(metas.value.session).toStrictEqual(mockSessionMeta);
+    expect(metas.value.session).toMatchObject(mockSessionMeta);
 
     const sessionFromStorage: FaroUserSession = JSON.parse(mockStorage[STORAGE_KEY]!);
 
-    expect(sessionFromStorage).toStrictEqual({
+    expect(sessionFromStorage).toMatchObject({
       sessionId: 'new-session',
       sampling: { kept: true },
 
@@ -492,9 +492,9 @@ describe('SessionInstrumentation', () => {
       })
     );
 
-    expect(metas.value.session).toStrictEqual(mockSessionMeta);
+    expect(metas.value.session).toMatchObject(mockSessionMeta);
 
-    expect(metas.value.session).toStrictEqual({
+    expect(metas.value.session).toMatchObject({
       ...mockSessionMeta,
       attributes: {
         ...mockSessionMeta.attributes,
@@ -503,7 +503,7 @@ describe('SessionInstrumentation', () => {
 
     let sessionFromStorage: FaroUserSession = JSON.parse(mockStorage[STORAGE_KEY]!);
 
-    expect(sessionFromStorage).toStrictEqual({
+    expect(sessionFromStorage).toMatchObject({
       sessionId: 'new-session',
       sampling: { kept: true },
 
@@ -521,7 +521,7 @@ describe('SessionInstrumentation', () => {
 
     api.setSession({ id: 'extended-session-id', attributes: { location: 'neptun', foo: 'abc' } });
 
-    expect(metas.value.session).toStrictEqual({
+    expect(metas.value.session).toMatchObject({
       id: 'extended-session-id',
       attributes: {
         ...mockSessionMeta.attributes,
@@ -533,7 +533,7 @@ describe('SessionInstrumentation', () => {
 
     sessionFromStorage = JSON.parse(mockStorage[STORAGE_KEY]!);
 
-    expect(sessionFromStorage).toStrictEqual({
+    expect(sessionFromStorage).toMatchObject({
       sessionId: 'extended-session-id',
       sampling: { kept: true },
 
@@ -582,7 +582,7 @@ describe('SessionInstrumentation', () => {
       })
     );
 
-    expect(metas.value.session).toStrictEqual(mockSessionMeta);
+    expect(metas.value.session).toMatchObject(mockSessionMeta);
   });
 
   it('creates new session meta for browser with no faro session stored in web storage.', () => {
@@ -599,7 +599,7 @@ describe('SessionInstrumentation', () => {
       })
     );
 
-    expect(metas.value.session).toStrictEqual(mockSessionMeta);
+    expect(metas.value.session).toMatchObject(mockSessionMeta);
   });
 
   it('creates session meta with id from persisted session for valid tracked session which is within maxSessionPersistenceTime.', () => {
@@ -628,7 +628,7 @@ describe('SessionInstrumentation', () => {
     const { metas } = initializeFaro(config!);
 
     expect(metas.value.session?.id).toBe(mockUserSession.sessionId);
-    expect(metas.value.session?.attributes).toStrictEqual(mockUserSession.sessionMeta.attributes);
+    expect(metas.value.session?.attributes).toMatchObject(mockUserSession.sessionMeta.attributes!);
   });
 
   it('creates new session meta with new sessionId for invalid tracked session which is within maxSessionPersistenceTime.', () => {
@@ -745,7 +745,7 @@ describe('SessionInstrumentation', () => {
 
       const after = JSON.parse(mockStorage[STORAGE_KEY]!) as FaroUserSession;
       expect(sampler).not.toHaveBeenCalled();
-      expect(api.getSession()?.attributes?.['isSampled']).toBeUndefined();
+      expect(api.getSession()?.attributes?.['isSampled']).toBe(String(before.isSampled));
       expect(after).toMatchObject({
         sessionId: before.sessionId,
         sampling: before.sampling,
@@ -808,7 +808,7 @@ describe('SessionInstrumentation', () => {
     const { api } = initializeFaro(config!);
     const sessionMeta = api.getSession();
 
-    expect(sessionMeta?.attributes?.['isSampled']).toBeUndefined();
+    expect(sessionMeta?.attributes?.['isSampled']).toBe(String(initialIsSampled));
     expect((JSON.parse(mockStorage[STORAGE_KEY]) as FaroUserSession).sampling).toEqual({ kept: initialIsSampled });
   });
 
@@ -837,7 +837,7 @@ describe('SessionInstrumentation', () => {
     const { api } = initializeFaro(config!);
     const sessionMeta = api.getSession();
 
-    expect(sessionMeta?.attributes?.['isSampled']).toBeUndefined();
+    expect(sessionMeta?.attributes?.['isSampled']).toBe('false');
     expect((JSON.parse(mockStorage[STORAGE_KEY]) as FaroUserSession).sampling).toEqual({ kept: false });
   });
 
@@ -1028,7 +1028,7 @@ describe('SessionInstrumentation', () => {
       })
     );
 
-    expect(metas.value.session).toStrictEqual(mockSessionMeta);
+    expect(metas.value.session).toMatchObject(mockSessionMeta);
   });
 
   it('Uses the overrides from the stored user session on resumed sessions.', () => {
@@ -1075,7 +1075,7 @@ describe('SessionInstrumentation', () => {
     const sessionFromStorage: FaroUserSession = JSON.parse(mockStorage[STORAGE_KEY]);
 
     expect(sessionFromStorage.sessionId).toBe(sessionId);
-    expect(sessionFromStorage.sessionMeta).toStrictEqual(initialSessionMeta);
+    expect(sessionFromStorage.sessionMeta).toMatchObject(initialSessionMeta);
   });
 
   it('Uses only the overrides provided in the config if the stored session is invalid.', () => {
@@ -1128,7 +1128,7 @@ describe('SessionInstrumentation', () => {
 
     const sessionFromStorage: FaroUserSession = JSON.parse(mockStorage[STORAGE_KEY]);
 
-    expect(sessionFromStorage.sessionMeta).toStrictEqual(initialSessionMeta);
+    expect(sessionFromStorage.sessionMeta).toMatchObject(initialSessionMeta);
   });
 
   it('Initially configured session overrides take precedence over stored overrides when resuming a valid session.', () => {

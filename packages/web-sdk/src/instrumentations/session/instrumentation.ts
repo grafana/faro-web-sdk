@@ -170,7 +170,6 @@ export class SessionInstrumentation extends BaseInstrumentation {
     }
 
     if (initialSession.sessionMeta?.attributes) {
-      delete initialSession.sessionMeta.attributes['isSampled'];
       if (Object.keys(initialSession.sessionMeta.attributes).length === 0) {
         delete initialSession.sessionMeta.attributes;
       }
@@ -186,7 +185,20 @@ export class SessionInstrumentation extends BaseInstrumentation {
       if (sessionId && !this.transports.isPaused()) {
         recordActivity(sessionId);
       }
-      return item;
+      const attributes = item.meta.session?.attributes;
+      if (attributes?.['isSampled'] !== 'true') {
+        return null;
+      }
+
+      const remainingAttributes = { ...attributes };
+      delete remainingAttributes['isSampled'];
+      const session = { ...item.meta.session! };
+      if (Object.keys(remainingAttributes).length) {
+        session.attributes = remainingAttributes;
+      } else {
+        delete session.attributes;
+      }
+      return { ...item, meta: { ...item.meta, session } };
     };
     this.transports?.addBeforeSendHooks(this.beforeSendHook);
   }
@@ -214,11 +226,7 @@ export class SessionInstrumentation extends BaseInstrumentation {
       const SessionManager = getSessionManagerByConfig(sessionTrackingConfig);
 
       const sessionManager = new SessionManager(this);
-      this.removeLegacySampling = registerLegacySampling(
-        this,
-        SessionManager.storeUserSession,
-        sessionManager.recordActivity
-      );
+      this.removeLegacySampling = registerLegacySampling(this);
       this.isAdoptingSession = sessionManager.isAdopting;
       this.registerBeforeSendHook(sessionManager.recordActivity);
 
@@ -228,11 +236,11 @@ export class SessionInstrumentation extends BaseInstrumentation {
         pendingChanges
       );
 
-      SessionManager.storeUserSession(initialSession);
       getInternalMetas(this.metas).notifySessionCreated(
         initialSession,
         lifecycleType === EVENT_SESSION_RESUME ? 'resume' : 'start'
       );
+      SessionManager.storeUserSession(initialSession);
 
       const initialSessionMeta = initialSession.sessionMeta;
 

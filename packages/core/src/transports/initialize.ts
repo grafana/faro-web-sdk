@@ -175,6 +175,11 @@ export function initializeTransports(
     }
 
     getInternalMetas(metas).intercept(item, (nextItem) => {
+      // Interceptors may defer an item until well after it entered the SDK.
+      // Do not let a release during a paused interval bypass pause().
+      if (config.paused) {
+        return;
+      }
       if (config.batching?.enabled) {
         batchExecutor?.addItem(nextItem);
       }

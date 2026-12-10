@@ -171,7 +171,7 @@ describe.each([true, false])('accepted activity with persistent=%s', (persistent
     expect(current.sessionId).toBe(initial.sessionId);
     expect(current.started).toBe(initial.started);
     expect(current.sampling).toEqual({ kept: false });
-    expect(current.lastActivity).toBe(dateNow() - 250);
+    expect(current.lastActivity).toBe(dateNow());
     expect(transport.items).toEqual([]);
   });
 

@@ -841,6 +841,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@grafana/faro-web-tracing@workspace:packages/web-tracing"
   dependencies:
+    "@grafana/faro-core": "npm:^2.16.0"
     "@grafana/faro-web-sdk": "npm:^2.16.0"
     "@opentelemetry/api": "npm:^1.9.0"
     "@opentelemetry/core": "npm:^2.0.0"

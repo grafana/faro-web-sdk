@@ -35,21 +35,12 @@ export function isSampled(context: SessionContext = faro): boolean {
 export const samplingDecision: { isSampled: typeof isSampled } = { isSampled };
 
 /** Keep the existing samplingRate and sampler contract until the rules adapter is installed. */
-export function registerLegacySampling(
-  context: SessionContext,
-  storeUserSession: (session: FaroUserSession) => void,
-  recordActivity: (sessionId: string) => void
-): () => void {
+export function registerLegacySampling(context: SessionContext): () => void {
   const internal = getInternalMetas(context.metas);
-  const verdicts = new Map<string, LegacyVerdict>();
   const removeListener = internal.addSessionCreatedListener(({ session, reason }) => {
     const userSession = session as FaroUserSession;
     const stored = userSession.sampling as LegacyVerdict | undefined;
     const legacyStored = (userSession as FaroUserSession & { isSampled?: boolean }).isSampled;
-    // An adapter may own a different opaque shape. Never replace it on resume.
-    if (reason === 'resume' && userSession.sampling !== undefined && typeof stored?.kept !== 'boolean') {
-      return;
-    }
     const verdict: LegacyVerdict =
       reason === 'resume' && typeof stored?.kept === 'boolean'
         ? stored
@@ -57,47 +48,22 @@ export function registerLegacySampling(
           ? { kept: legacyStored }
           : { kept: samplingDecision.isSampled(context) };
 
-    verdicts.set(session.sessionId, verdict);
-    if (userSession.sampling === undefined || legacyStored !== undefined) {
+    // Keep an unfamiliar stored format intact so a later adapter can read it.
+    if (userSession.sampling === undefined || typeof stored?.kept === 'boolean') {
       userSession.sampling = verdict;
-      delete (userSession as FaroUserSession & { isSampled?: boolean }).isSampled;
-      storeUserSession(userSession);
     }
+    userSession.isSampled = verdict.kept;
+    userSession.sessionMeta ??= { id: userSession.sessionId };
+    userSession.sessionMeta.attributes ??= {};
+    userSession.sessionMeta.attributes['isSampled'] = String(verdict.kept);
   });
 
-  internal.setInterceptor((item, next) => {
-    const sessionId = item.meta.session?.id;
-    const kept = sessionId
-      ? (verdicts.get(sessionId)?.kept ?? item.meta.session?.attributes?.['isSampled'] === 'true')
-      : false;
-    if (kept) {
-      const attributes = item.meta.session?.attributes;
-      if (attributes && 'isSampled' in attributes) {
-        const remainingAttributes = { ...attributes };
-        delete remainingAttributes['isSampled'];
-        const session = { ...item.meta.session! };
-        if (Object.keys(remainingAttributes).length) {
-          session.attributes = remainingAttributes;
-        } else {
-          delete session.attributes;
-        }
-        next({
-          ...item,
-          meta: {
-            ...item.meta,
-            session,
-          },
-        });
-      } else {
-        next(item);
-      }
-    } else if (sessionId) {
-      recordActivity(sessionId);
-    }
-  });
+  // The legacy filter runs after config.beforeSend. Reserve the interceptor so
+  // a rules adapter cannot silently replace the legacy owner of sampling.
+  const removeInterceptor = internal.setInterceptor((item, next) => next(item));
 
   return () => {
     removeListener();
-    internal.setInterceptor();
+    removeInterceptor();
   };
 }

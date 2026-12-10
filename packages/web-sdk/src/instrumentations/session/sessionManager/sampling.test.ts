@@ -179,7 +179,7 @@ describe('Sampling.', () => {
       );
 
       try {
-        expect(faro.api.getSession()?.attributes?.['isSampled']).toBeUndefined();
+        expect(faro.api.getSession()?.attributes?.['isSampled']).toBe(String(expected));
         expect(JSON.parse(window.sessionStorage.getItem(STORAGE_KEY)!).sampling).toEqual({ kept: expected });
         faro.api.pushEvent('after-initialization');
         expect(

@@ -1,3 +1,6 @@
+import { mockConfig } from '@grafana/faro-core/src/testUtils';
+import { getInternalMetas } from '@grafana/faro-core/src/internal';
+import { initializeFaro } from '@grafana/faro-core/src/initialize';
 import { SamplingDecision } from '@opentelemetry/sdk-trace-web';
 
 import { getSamplingDecision, isSessionSampled } from './sampler';
@@ -17,6 +20,18 @@ describe('isSessionSampled', () => {
 
   it('is false when there is no session at all', () => {
     expect(isSessionSampled()).toBe(false);
+  });
+
+  it.each([
+    ['pending', { outcome: 'pending' }, false],
+    ['kept', { outcome: 'kept' }, true],
+    ['dropped', { outcome: 'dropped' }, false],
+    ['legacy kept', { kept: true }, true],
+  ] as const)('uses the %s state supplied by core', (_name, sampling, expected) => {
+    const faro = initializeFaro(mockConfig());
+    getInternalMetas(faro.metas).notifySessionCreated({ sessionId: 'sampled', sampling }, 'start');
+
+    expect(isSessionSampled({ id: 'sampled' }, faro.metas)).toBe(expected);
   });
 });
 

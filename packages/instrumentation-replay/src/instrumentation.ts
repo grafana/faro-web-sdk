@@ -336,8 +336,11 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     if (sessionId === null) {
       return false;
     }
-    const sampling = getInternalMetas(this.metas).getSessionSampling(sessionId) as { kept?: boolean } | undefined;
-    return sampling?.kept ?? this.api.getSession()?.attributes?.['isSampled'] === 'true';
+    const sampling = getInternalMetas(this.metas).getSessionSamplingState(sessionId);
+    const outcome = sampling?.replay ?? sampling?.outcome;
+    return (
+      outcome === 'kept' || (sampling === undefined && this.api.getSession()?.attributes?.['isSampled'] === 'true')
+    );
   }
 
   private shouldReplaySample(sessionId: string): boolean {

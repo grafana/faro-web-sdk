@@ -96,10 +96,6 @@ export function getUserSessionUpdater(
     );
 
     if (forceSessionExtend === false && isUserSessionValid(sessionFromStorage)) {
-      if (refreshActivity) {
-        storeUserSession({ ...sessionFromStorage!, lastActivity: now });
-      }
-
       // Another tab rotated the shared session; adopt it so we stop emitting the stale id.
       const inMemorySessionId = context.metas.value.session?.id;
       if (
@@ -107,8 +103,13 @@ export function getUserSessionUpdater(
         sessionFromStorage!.sessionMeta != null &&
         sessionFromStorage!.sessionId !== inMemorySessionId
       ) {
-        adoptSession(sessionFromStorage!.sessionMeta);
         getInternalMetas(context.metas).notifySessionCreated(sessionFromStorage!, 'resume');
+        if (refreshActivity) {
+          storeUserSession({ ...sessionFromStorage!, lastActivity: now });
+        }
+        adoptSession(sessionFromStorage!.sessionMeta);
+      } else if (refreshActivity) {
+        storeUserSession({ ...sessionFromStorage!, lastActivity: now });
       }
     } else {
       let newSession = addSessionMetadataToNextSession(
@@ -118,8 +119,8 @@ export function getUserSessionUpdater(
       );
       nextUpdate = now + updateInterval;
 
-      storeUserSession(newSession);
       getInternalMetas(context.metas).notifySessionCreated(newSession, 'rotate');
+      storeUserSession(newSession);
 
       context.api?.setSession(newSession.sessionMeta);
       sessionTrackingConfig?.onSessionChange?.(sessionFromStorage?.sessionMeta ?? null, newSession.sessionMeta!);
@@ -226,6 +227,11 @@ export function getSessionMetaUpdateHandler(
             context
           );
 
+      if (isCurrentSession && typeof userSession.isSampled === 'boolean') {
+        userSession.sessionMeta.attributes ??= {};
+        userSession.sessionMeta.attributes['isSampled'] = String(userSession.isSampled);
+      }
+
       const storedPreviousSession = sessionFromSessionStorage?.sessionMeta?.attributes?.['previousSession'];
       if (isCurrentSession && storedPreviousSession != null && storedPreviousSession !== userSession.sessionId) {
         userSession.sessionMeta.attributes!['previousSession'] = storedPreviousSession;
@@ -234,10 +240,10 @@ export function getSessionMetaUpdateHandler(
         delete userSession.sessionMeta.attributes['previousSession'];
       }
 
-      storeUserSession(userSession);
       if (!isCurrentSession) {
         getInternalMetas(context.metas).notifySessionCreated(userSession, 'explicit');
       }
+      storeUserSession(userSession);
       sendOverrideEvent(context, hasSessionOverridesChanged, sessionOverrides, storedSessionMetaOverrides);
 
       isSyncing = true;

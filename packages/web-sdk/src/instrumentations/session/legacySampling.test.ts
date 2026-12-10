@@ -29,9 +29,43 @@ describe('legacy sampling bridge', () => {
     expect(transport.items.some((item) => 'name' in item.payload && item.payload.name === 'test')).toBe(
       samplingRate === 1
     );
-    expect(faro.api.getSession()?.attributes?.['isSampled']).toBeUndefined();
-    expect(JSON.parse(window.sessionStorage.getItem(STORAGE_KEY)!).sampling).toEqual({ kept: samplingRate === 1 });
+    expect(faro.api.getSession()?.attributes?.['isSampled']).toBe(String(samplingRate === 1));
+    expect(JSON.parse(window.sessionStorage.getItem(STORAGE_KEY)!)).toMatchObject({
+      sampling: { kept: samplingRate === 1 },
+      isSampled: samplingRate === 1,
+    });
     faro.instrumentations.remove(instrumentation);
+  });
+
+  it('lets config.beforeSend inspect unsampled items and removes the attribute after it runs', () => {
+    const beforeSend = jest.fn((item) => item);
+    const transport = new MockTransport();
+    const faro = initializeFaro(
+      mockConfig({ transports: [transport], beforeSend, sessionTracking: { enabled: true, samplingRate: 0 } })
+    );
+    const instrumentation = new SessionInstrumentation();
+    faro.instrumentations.add(instrumentation);
+
+    faro.api.pushEvent('unsampled');
+    expect(beforeSend.mock.calls.some(([item]) => item.meta.session?.attributes?.['isSampled'] === 'false')).toBe(true);
+    expect(transport.items.some((item) => 'name' in item.payload && item.payload.name === 'unsampled')).toBe(false);
+    faro.instrumentations.remove(instrumentation);
+  });
+
+  it('stores the initial verdict with the first session write', () => {
+    const writes = jest.spyOn(Storage.prototype, 'setItem');
+    try {
+      const faro = initializeFaro(mockConfig({ sessionTracking: { enabled: true, samplingRate: 1 } }));
+      const instrumentation = new SessionInstrumentation();
+      faro.instrumentations.add(instrumentation);
+      const sessionWrites = writes.mock.calls.filter(([key]) => key === STORAGE_KEY);
+      expect(sessionWrites.length).toBeGreaterThan(0);
+      // Session activity may write again, but the first write must already be decided.
+      expect(JSON.parse(sessionWrites[0]![1])).toMatchObject({ sampling: { kept: true }, isSampled: true });
+      faro.instrumentations.remove(instrumentation);
+    } finally {
+      writes.mockRestore();
+    }
   });
 
   it('reuses a stored verdict on resume and creates a new verdict for an explicit id', () => {
@@ -70,18 +104,19 @@ describe('legacy sampling bridge', () => {
     jest.useFakeTimers();
     try {
       const transport = new MockTransport();
-      const faro = initializeFaro(
-        mockConfig({ transports: [transport], sessionTracking: { enabled: true, samplingRate: 1 } })
-      );
+      const sampler = jest.fn(() => 1);
+      const faro = initializeFaro(mockConfig({ transports: [transport], sessionTracking: { enabled: true, sampler } }));
       const events = jest.fn();
       getInternalMetas(faro.metas).addSessionCreatedListener(events);
       const instrumentation = new SessionInstrumentation();
       faro.instrumentations.add(instrumentation);
       const initialId = faro.api.getSession()?.id;
+      expect(sampler).toHaveBeenCalledTimes(1);
 
       jest.advanceTimersByTime(SESSION_INACTIVITY_TIME + 1);
       faro.api.pushEvent('after-idle');
       expect(faro.api.getSession()?.id).not.toBe(initialId);
+      expect(sampler).toHaveBeenCalledTimes(2);
       expect(events).toHaveBeenCalledWith({
         session: expect.objectContaining({ sampling: { kept: true } }),
         reason: 'rotate',
@@ -109,7 +144,12 @@ describe('legacy sampling bridge', () => {
         })
       );
       const adopted = jest.fn();
-      getInternalMetas(b.metas).addSessionCreatedListener(adopted);
+      let publishedIdAtNotification: string | undefined;
+      getInternalMetas(b.metas).addSessionCreatedListener((event) => {
+        publishedIdAtNotification = b.api.getSession()?.id;
+        adopted(event);
+      });
+      const previousId = b.api.getSession()?.id;
       a.api.setSession({ id: 'from-a' });
       const stored = JSON.parse(window.localStorage.getItem(STORAGE_KEY)!);
       stored.sampling = { kept: false };
@@ -118,6 +158,7 @@ describe('legacy sampling bridge', () => {
       jest.advanceTimersByTime(1001);
       b.api.pushEvent('after-adoption');
       expect(b.api.getSession()?.id).toBe('from-a');
+      expect(publishedIdAtNotification).toBe(previousId);
       expect(adopted).toHaveBeenCalledWith({
         session: expect.objectContaining({ sessionId: 'from-a', sampling: { kept: false } }),
         reason: 'resume',

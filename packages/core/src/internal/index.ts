@@ -7,4 +7,6 @@ export type {
   TransportInterceptor,
   SessionCreatedEvent,
   SessionCreatedReason,
+  SessionSamplingState,
+  SamplingOutcome,
 } from './metas';

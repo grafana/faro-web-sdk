@@ -2,6 +2,11 @@ import type { MetaOverrides, Metas, MetaSession } from '../metas/types';
 import type { TransportItem } from '../transports/types';
 
 export type TransportInterceptor = (item: TransportItem, next: (item: TransportItem) => void) => void;
+export type SamplingOutcome = 'pending' | 'kept' | 'dropped';
+export interface SessionSamplingState {
+  outcome: SamplingOutcome;
+  replay?: SamplingOutcome;
+}
 export type SessionCreatedReason = 'start' | 'resume' | 'rotate' | 'explicit';
 export interface CreatedSession {
   sessionId: string;
@@ -16,11 +21,13 @@ export type SessionMetaUpdate =
 
 /** SDK coordination only; deliberately separate from the public Metas object. */
 export interface InternalMetas {
-  setInterceptor: (interceptor?: TransportInterceptor) => void;
+  /** Installs the sole interceptor and returns a cleanup function for that interceptor. */
+  setInterceptor: (interceptor: TransportInterceptor) => () => void;
   intercept: (item: TransportItem, next: (item: TransportItem) => void) => void;
   addSessionCreatedListener: (listener: (event: SessionCreatedEvent) => void) => () => void;
   notifySessionCreated: (session: CreatedSession, reason: SessionCreatedReason) => void;
-  getSessionSampling: (sessionId: string) => unknown;
+  /** Returns the normalized sampling state for the current session, if it has one. */
+  getSessionSamplingState: (sessionId: string) => SessionSamplingState | undefined;
   addSessionUpdateListener: (listener: (update: SessionMetaUpdate) => void) => void;
   removeSessionUpdateListener: (listener: (update: SessionMetaUpdate) => void) => void;
   notifySessionUpdate: (update: SessionMetaUpdate) => void;
@@ -49,7 +56,15 @@ export function getInternalMetas(metas: Metas): InternalMetas {
 
     internal = {
       setInterceptor: (nextInterceptor) => {
+        if (interceptor) {
+          throw new Error('A transport interceptor is already installed');
+        }
         interceptor = nextInterceptor;
+        return () => {
+          if (interceptor === nextInterceptor) {
+            interceptor = undefined;
+          }
+        };
       },
       intercept: (item, next) => {
         if (interceptor) {
@@ -68,8 +83,21 @@ export function getInternalMetas(metas: Metas): InternalMetas {
           listener({ session, reason });
         }
       },
-      getSessionSampling: (sessionId) =>
-        currentSession?.sessionId === sessionId ? currentSession.sampling : undefined,
+      getSessionSamplingState: (sessionId) => {
+        const sampling = currentSession?.sessionId === sessionId ? currentSession.sampling : undefined;
+        if (!sampling || typeof sampling !== 'object') {
+          return undefined;
+        }
+
+        const { outcome, replay, kept } = sampling as Partial<SessionSamplingState> & { kept?: unknown };
+        if (outcome === 'pending' || outcome === 'kept' || outcome === 'dropped') {
+          return replay === 'pending' || replay === 'kept' || replay === 'dropped' ? { outcome, replay } : { outcome };
+        }
+        if (typeof kept === 'boolean') {
+          return { outcome: kept ? 'kept' : 'dropped' };
+        }
+        return undefined;
+      },
       addSessionUpdateListener: (listener) => {
         sessionUpdateListeners.push(listener);
       },
