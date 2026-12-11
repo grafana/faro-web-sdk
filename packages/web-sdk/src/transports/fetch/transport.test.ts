@@ -190,7 +190,7 @@ describe('reliable FetchTransport', () => {
     };
     const { transport } = createTransport({ requestOptions: { headers: { Authorization: header } } });
     const listener = jest.fn();
-    transport.addReplayLimitListener(listener);
+    transport.addReplayLimitStateListener(listener);
     fetchMock.mockResolvedValueOnce(response(202, undefined, 'limited'));
 
     const sending = transport.send([replayItem]);
@@ -221,7 +221,7 @@ describe('reliable FetchTransport', () => {
     const listener = jest.fn(() => {
       notificationSending = transport.send([limitEvent]);
     });
-    transport.addReplayLimitListener(listener);
+    transport.addReplayLimitStateListener(listener);
     fetchMock.mockResolvedValueOnce(response(202, undefined, 'limited')).mockResolvedValueOnce(response(202));
 
     await transport.send([replayItem]);
@@ -246,7 +246,7 @@ describe('reliable FetchTransport', () => {
     };
     const { transport } = createTransport();
     const listener = jest.fn();
-    transport.addReplayLimitListener(listener);
+    transport.addReplayLimitStateListener(listener);
     fetchMock.mockImplementationOnce(() => new Promise((resolve) => (resolveResponse = resolve)));
 
     const sending = transport.send([replayItem]);
@@ -926,7 +926,7 @@ describe('reliable FetchTransport', () => {
         throw new Error('session callback failed');
       });
       const listener = jest.fn();
-      transport.addReplayLimitListener(listener);
+      transport.addReplayLimitStateListener(listener);
       fetchMock.mockResolvedValueOnce({
         ...sessionInvalidResponse(),
         headers: {

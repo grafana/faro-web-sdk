@@ -23,9 +23,7 @@ export interface Transport extends Extension {
   getIgnoreUrls(): Patterns;
   // returns whether the transport supports processing batches of items
   isBatched(): boolean;
-  /** @internal Internal replay-limit signal used by replay-aware transports. */
-  addReplayLimitListener?(listener: () => void): () => void;
-  /** @internal Observe a replay-limit signal settling, including an expired signal. */
+  /** @internal Observe replay-limit state changes after delivery settles. */
   addReplayLimitStateListener?(listener: (limited: boolean) => void): () => void;
   /** @internal Whether a successful replay-limit response is awaiting delivery completion. */
   isReplayLimitPending?(): boolean;

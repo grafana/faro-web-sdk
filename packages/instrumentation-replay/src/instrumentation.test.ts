@@ -207,10 +207,10 @@ describe('ReplayInstrumentation', () => {
     });
 
     it('stops capture and emits one Faro event when the replay limit is reached', () => {
-      let onLimit: (() => void) | undefined;
+      let onLimit: ((limited: boolean) => void) | undefined;
       const addBeforeSendHooks = jest.fn();
       const transport = {
-        addReplayLimitListener: (listener: () => void) => {
+        addReplayLimitStateListener: (listener: (limited: boolean) => void) => {
           onLimit = listener;
           return jest.fn();
         },
@@ -226,8 +226,8 @@ describe('ReplayInstrumentation', () => {
       } as any;
       inst.initialize();
       const stop = mockRecord.mock.results[0]!.value as jest.Mock;
-      onLimit!();
-      onLimit!();
+      onLimit!(true);
+      onLimit!(true);
       expect(stop).toHaveBeenCalledTimes(1);
       expect(addBeforeSendHooks).not.toHaveBeenCalled();
       const limitEventIndexes = mockPushEvent.mock.calls.flatMap(([name], index) =>
@@ -264,7 +264,7 @@ describe('ReplayInstrumentation', () => {
 
     it('does not carry an in-memory limit to a different collector after reinitialization', () => {
       const createReplayTransport = (scope: string) => ({
-        addReplayLimitListener: () => jest.fn(),
+        addReplayLimitStateListener: () => jest.fn(),
         getReplayLimitScope: () => scope,
       });
       const transports = {
@@ -289,14 +289,14 @@ describe('ReplayInstrumentation', () => {
 
     it('rebinds response listeners and latch scope when transports change', async () => {
       const createReplayTransport = (scope: string) => {
-        const listeners = new Set<() => void>();
+        const listeners = new Set<(limited: boolean) => void>();
         return {
-          addReplayLimitListener: (listener: () => void) => {
+          addReplayLimitStateListener: (listener: (limited: boolean) => void) => {
             listeners.add(listener);
             return () => listeners.delete(listener);
           },
           getReplayLimitScope: () => scope,
-          signalLimit: () => listeners.forEach((listener) => listener()),
+          signalLimit: () => listeners.forEach((listener) => listener(true)),
         };
       };
       let onChange: (() => void) | undefined;
@@ -337,7 +337,7 @@ describe('ReplayInstrumentation', () => {
 
     it('clears a peer-restored limit when the collector set changes without reporter identity', async () => {
       const createReplayTransport = (scope: string) => ({
-        addReplayLimitListener: () => jest.fn(),
+        addReplayLimitStateListener: () => jest.fn(),
         getReplayLimitScope: () => scope,
       });
       const transports = {
@@ -369,7 +369,7 @@ describe('ReplayInstrumentation', () => {
       let onChange: (() => void) | undefined;
       let pending = false;
       const createReplayTransport = () => ({
-        addReplayLimitListener: () => jest.fn(),
+        addReplayLimitStateListener: () => jest.fn(),
         getReplayLimitScope: () => 'https://collector.example/collect',
         isReplayLimitPending: () => pending,
       });
@@ -403,7 +403,7 @@ describe('ReplayInstrumentation', () => {
     it('does not carry a limit into the next month when transports change', async () => {
       jest.useFakeTimers({ now: new Date('2026-01-31T23:59:00Z') });
       const createReplayTransport = (scope: string) => ({
-        addReplayLimitListener: () => jest.fn(),
+        addReplayLimitStateListener: () => jest.fn(),
         getReplayLimitScope: () => scope,
       });
       const transports = { transports: [createReplayTransport('https://collector.example/first')] };
@@ -441,9 +441,9 @@ describe('ReplayInstrumentation', () => {
     });
 
     it('does not recreate the expiry timer when the limit event destroys the instrumentation', () => {
-      let onLimit: (() => void) | undefined;
+      let onLimit: ((limited: boolean) => void) | undefined;
       const transport = {
-        addReplayLimitListener: (listener: () => void) => {
+        addReplayLimitStateListener: (listener: (limited: boolean) => void) => {
           onLimit = listener;
           return jest.fn();
         },
@@ -460,7 +460,7 @@ describe('ReplayInstrumentation', () => {
       inst.initialize();
       const stop = mockRecord.mock.results[0]!.value as jest.Mock;
 
-      onLimit!();
+      onLimit!(true);
 
       expect(stop).toHaveBeenCalledTimes(1);
       expect(inst['destroyed']).toBe(true);

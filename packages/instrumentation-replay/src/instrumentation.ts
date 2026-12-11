@@ -271,19 +271,13 @@ export class ReplayInstrumentation extends BaseInstrumentation {
   private subscribeReplayLimitTransports(): void {
     this.replayLimitUnsubscribers = (this.transports.transports ?? []).flatMap((transport) => {
       const scope = this.normalizeReplayLimitScope(transport.getReplayLimitScope?.());
-      const replayLimitTransport = transport as typeof transport & {
-        addReplayLimitStateListener?: (listener: (limited: boolean) => void) => () => void;
-      };
-      if (replayLimitTransport.addReplayLimitStateListener) {
-        return [
-          replayLimitTransport.addReplayLimitStateListener((limited) => {
-            if (limited) this.applyReplayLimit(true, scope);
-            else this.checkAndUpdateRecording(true);
-          }),
-        ];
-      }
-      return transport.addReplayLimitListener
-        ? [transport.addReplayLimitListener(() => this.applyReplayLimit(true, scope))]
+      return transport.addReplayLimitStateListener
+        ? [
+            transport.addReplayLimitStateListener((limited) => {
+              if (limited) this.applyReplayLimit(true, scope);
+              else this.checkAndUpdateRecording(true);
+            }),
+          ]
         : [];
     });
   }

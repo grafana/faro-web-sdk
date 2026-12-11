@@ -174,12 +174,6 @@ export class FetchTransport extends BaseTransport {
     if (this.pendingReplayLimitSignals > 0) this.pendingReplayLimitSignals--;
   }
 
-  addReplayLimitListener(listener: () => void): () => void {
-    return this.addReplayLimitStateListener((limited) => {
-      if (limited) listener();
-    });
-  }
-
   addReplayLimitStateListener(listener: (limited: boolean) => void): () => void {
     this.replayLimitStateListeners.add(listener);
     return () => this.replayLimitStateListeners.delete(listener);
