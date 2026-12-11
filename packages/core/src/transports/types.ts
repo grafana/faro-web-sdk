@@ -25,6 +25,10 @@ export interface Transport extends Extension {
   isBatched(): boolean;
   /** @internal Internal replay-limit signal used by replay-aware transports. */
   addReplayLimitListener?(listener: () => void): () => void;
+  /** @internal Observe a replay-limit signal settling, including an expired signal. */
+  addReplayLimitStateListener?(listener: (limited: boolean) => void): () => void;
+  /** @internal Whether a successful replay-limit response is awaiting delivery completion. */
+  isReplayLimitPending?(): boolean;
   /** @internal Stable scope for coordinating replay-limit state across tabs. */
   getReplayLimitScope?(): string;
 }

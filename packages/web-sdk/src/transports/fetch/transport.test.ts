@@ -111,7 +111,7 @@ describe('reliable FetchTransport', () => {
     };
     const { transport } = createTransport();
     const listener = jest.fn();
-    transport.addReplayLimitListener(listener);
+    transport.addReplayLimitStateListener(listener);
     fetchMock.mockResolvedValueOnce(response(400, undefined, 'limited'));
     await transport.send([replayItem]);
     expect(listener).not.toHaveBeenCalled();
@@ -241,7 +241,7 @@ describe('reliable FetchTransport', () => {
     };
     const { transport } = createTransport();
     const listener = jest.fn();
-    transport.addReplayLimitListener(listener);
+    transport.addReplayLimitStateListener(listener);
     let completeOuter: (() => void) | undefined;
     const originalBuffer = transport.promiseBuffer;
     transport.promiseBuffer = {
@@ -256,11 +256,13 @@ describe('reliable FetchTransport', () => {
     const sending = transport.send([replayItem]);
     await jest.advanceTimersByTimeAsync(0);
     await Promise.resolve();
+    expect(transport.isReplayLimitPending()).toBe(true);
     jest.setSystemTime(new Date('2026-02-01T00:00:01Z'));
     completeOuter!();
     await sending;
 
-    expect(listener).not.toHaveBeenCalled();
+    expect(listener).toHaveBeenCalledWith(false);
+    expect(transport.isReplayLimitPending()).toBe(false);
   });
 
   it('uses different idempotency keys for distinct batches', async () => {

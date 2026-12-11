@@ -319,6 +319,8 @@ describe('ReplayInstrumentation', () => {
 
       transports.transports = [firstTransport, secondTransport];
       onChange!();
+      expect(inst['replayLimitActive']).toBe(true);
+      expect(mockRecord).toHaveBeenCalledTimes(1);
       expect(mockPushEvent.mock.calls.filter(([name]) => name === 'faro.session_recording.limited')).toHaveLength(1);
 
       transports.transports = [secondTransport];

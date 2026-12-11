@@ -106,6 +106,8 @@ export class ReplayInstrumentation extends BaseInstrumentation {
   private replayLimitStateKey = '';
   private replayLimitMonthKey = '';
   private replayLimitTimer: ReturnType<typeof setTimeout> | undefined;
+  private replayLimitScopes: string[] = [];
+  private replayLimitReporterScopes = new Set<string>();
   private replayLimitUnsubscribers: Array<() => void> = [];
   private replayLimitTransportsUnsubscribe: (() => void) | undefined;
   private replayLimitChannel: BroadcastChannel | undefined;
@@ -210,6 +212,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
       this.config.app?.environment ?? '',
     ]);
     this.replayLimitStorageKey = this.getReplayLimitStorageKey();
+    this.replayLimitScopes = this.getReplayLimitScopes();
     this.recordingStateStore = new ReplayRecordingStateStore({
       tabStorage: this.getSessionStorage(),
       sharedStorage: this.getSharedCheckpointStorage(),
@@ -250,21 +253,39 @@ export class ReplayInstrumentation extends BaseInstrumentation {
       this.config.app?.name ?? '',
       this.config.app?.namespace ?? '',
       this.config.app?.environment ?? '',
-      ...[
-        ...new Set(
-          (this.transports.transports ?? [])
-            .map((transport) => this.normalizeReplayLimitScope(transport.getReplayLimitScope?.()))
-            .filter((scope): scope is string => scope !== undefined)
-        ),
-      ].sort(),
+      ...this.getReplayLimitScopes(),
     ]);
     return replayLimitKeyPrefix + replayLimitHash(scope);
   }
 
+  private getReplayLimitScopes(): string[] {
+    return [
+      ...new Set(
+        (this.transports.transports ?? [])
+          .map((transport) => this.normalizeReplayLimitScope(transport.getReplayLimitScope?.()))
+          .filter((scope): scope is string => scope !== undefined)
+      ),
+    ].sort();
+  }
+
   private subscribeReplayLimitTransports(): void {
-    this.replayLimitUnsubscribers = (this.transports.transports ?? []).flatMap((transport) =>
-      transport.addReplayLimitListener ? [transport.addReplayLimitListener(() => this.applyReplayLimit())] : []
-    );
+    this.replayLimitUnsubscribers = (this.transports.transports ?? []).flatMap((transport) => {
+      const scope = this.normalizeReplayLimitScope(transport.getReplayLimitScope?.());
+      const replayLimitTransport = transport as typeof transport & {
+        addReplayLimitStateListener?: (listener: (limited: boolean) => void) => () => void;
+      };
+      if (replayLimitTransport.addReplayLimitStateListener) {
+        return [
+          replayLimitTransport.addReplayLimitStateListener((limited) => {
+            if (limited) this.applyReplayLimit(true, scope);
+            else this.checkAndUpdateRecording(true);
+          }),
+        ];
+      }
+      return transport.addReplayLimitListener
+        ? [transport.addReplayLimitListener(() => this.applyReplayLimit(true, scope))]
+        : [];
+    });
   }
 
   private handleReplayLimitTransportChange(): void {
@@ -273,17 +294,32 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     this.replayLimitUnsubscribers = [];
     this.subscribeReplayLimitTransports();
 
+    const previousScopes = this.replayLimitScopes;
+    const nextScopes = this.getReplayLimitScopes();
     const nextStorageKey = this.getReplayLimitStorageKey();
     if (nextStorageKey === this.replayLimitStorageKey) return;
 
+    const preserveLimit =
+      this.replayLimitActive &&
+      (this.replayLimitReporterScopes.size > 0
+        ? [...this.replayLimitReporterScopes].some((scope) => nextScopes.includes(scope))
+        : previousScopes.every((scope) => nextScopes.includes(scope)));
+
     this.replayLimitStorageKey = nextStorageKey;
-    this.replayLimitActive = false;
-    this.replayLimitStateKey = '';
-    this.replayLimitMonthKey = '';
+    this.replayLimitScopes = nextScopes;
+    this.replayLimitActive = preserveLimit;
+    this.replayLimitStateKey = preserveLimit ? nextStorageKey : '';
+    this.replayLimitMonthKey = preserveLimit ? replayLimitMonth(new Date()) : '';
+    if (!preserveLimit) this.replayLimitReporterScopes.clear();
     if (this.replayLimitTimer) clearTimeout(this.replayLimitTimer);
     this.replayLimitTimer = undefined;
     this.closeReplayLimitChannel();
-    this.readReplayLimit();
+    if (preserveLimit) {
+      this.persistReplayLimitState();
+      this.scheduleReplayLimitExpiry();
+    } else {
+      this.readReplayLimit();
+    }
     if (this.replayLimitActive && this.recordingState) {
       if (this.isManuallyPaused) this.replayLimitManualPauseSessionId = this.recordingState.sessionId;
       this.recordingStateStore?.abandon(this.recordingState.recordingId);
@@ -524,6 +560,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
         this.replayLimitActive = false;
         this.replayLimitStateKey = '';
         this.replayLimitMonthKey = '';
+        this.replayLimitReporterScopes.clear();
         if (this.replayLimitTimer) clearTimeout(this.replayLimitTimer);
         this.replayLimitTimer = undefined;
       }
@@ -550,12 +587,14 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     this.replayLimitActive = false;
     this.replayLimitStateKey = '';
     this.replayLimitMonthKey = '';
+    this.replayLimitReporterScopes.clear();
     if (this.replayLimitTimer) clearTimeout(this.replayLimitTimer);
     this.replayLimitTimer = undefined;
   }
 
-  private applyReplayLimit(propagate = true): void {
+  private applyReplayLimit(propagate = true, reporterScope?: string): void {
     if (this.destroyed) return;
+    if (reporterScope) this.replayLimitReporterScopes.add(reporterScope);
     const currentMonth = replayLimitMonth(new Date());
     if (this.replayLimitActive && this.replayLimitMonthKey === currentMonth) return;
     this.replayLimitActive = true;
@@ -582,12 +621,10 @@ export class ReplayInstrumentation extends BaseInstrumentation {
   }
 
   private abandonReplayRecordingForLimit(): void {
-    const owner = getRecordingOwnerState(this.recordingOwnerNamespace);
     const handoff = takeActiveRecordingHandoff(this.recordingOwnerNamespace);
     if (this.recordingState) this.recordingStateStore?.abandon(this.recordingState.recordingId);
     if (handoff) this.recordingStateStore?.abandon(handoff.recordingId);
     this.recordingStateStore?.abandonCurrent();
-    owner.handoff = undefined;
   }
 
   private scheduleReplayLimitExpiry(): void {
@@ -606,6 +643,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
         if (this.replayLimitActive) return;
         this.replayLimitMonthKey = '';
         this.replayLimitStateKey = '';
+        this.replayLimitReporterScopes.clear();
         this.recordingState = undefined;
         this.checkAndUpdateRecording(false);
       },

@@ -63,7 +63,7 @@ export class FetchTransport extends BaseTransport {
   private readonly requestTimeoutMs: number;
   private readonly compressionEnabled: boolean;
   private readonly deliveryQueue: ReliableDeliveryQueue;
-  private readonly replayLimitListeners = new Set<() => void>();
+  private readonly replayLimitStateListeners = new Set<(limited: boolean) => void>();
 
   constructor(private readonly options: FetchTransportOptions) {
     super();
@@ -138,7 +138,7 @@ export class FetchTransport extends BaseTransport {
     const buffer = this.promiseBuffer;
     if (buffer === this.defaultPromiseBuffer && buffer.add === this.defaultBufferAdd) {
       const replayLimitedMonth = await this.deliver(items);
-      if (replayLimitedMonth === replayLimitMonth(new Date(this.getNow()))) this.notifyReplayLimitListeners();
+      this.finishReplayLimitSignal(replayLimitedMonth);
       return;
     }
 
@@ -153,12 +153,27 @@ export class FetchTransport extends BaseTransport {
     } finally {
       this.pendingCustomSends--;
     }
-    if (replayLimitedMonth === replayLimitMonth(new Date(this.getNow()))) this.notifyReplayLimitListeners();
+    this.finishReplayLimitSignal(replayLimitedMonth);
+  }
+
+  private finishReplayLimitSignal(month: string | undefined): void {
+    if (month === undefined) return;
+    this.notifyReplayLimitListeners(month === replayLimitMonth(new Date(this.getNow())));
+  }
+
+  private clearPendingReplayLimitSignal(): void {
+    if (this.pendingReplayLimitSignals > 0) this.pendingReplayLimitSignals--;
   }
 
   addReplayLimitListener(listener: () => void): () => void {
-    this.replayLimitListeners.add(listener);
-    return () => this.replayLimitListeners.delete(listener);
+    return this.addReplayLimitStateListener((limited) => {
+      if (limited) listener();
+    });
+  }
+
+  addReplayLimitStateListener(listener: (limited: boolean) => void): () => void {
+    this.replayLimitStateListeners.add(listener);
+    return () => this.replayLimitStateListeners.delete(listener);
   }
 
   getReplayLimitScope(): string {
@@ -450,13 +465,13 @@ export class FetchTransport extends BaseTransport {
     return replayLimited;
   }
 
-  private notifyReplayLimitListeners(): void {
-    if (this.pendingReplayLimitSignals > 0) this.pendingReplayLimitSignals--;
-    this.replayLimitListeners.forEach((listener) => {
+  private notifyReplayLimitListeners(limited = true): void {
+    this.clearPendingReplayLimitSignal();
+    this.replayLimitStateListeners.forEach((listener) => {
       try {
-        listener();
+        listener(limited);
       } catch (error) {
-        this.logWarn('Replay-limit listener failed after successful delivery.', error);
+        this.logWarn('Replay-limit listener failed after delivery.', error);
       }
     });
   }
