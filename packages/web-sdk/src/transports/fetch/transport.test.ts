@@ -864,6 +864,36 @@ describe('reliable FetchTransport', () => {
       expect(transport.isReplayLimitPending()).toBe(false);
     });
 
+    it('settles a limited response when invalid-session callbacks throw', async () => {
+      const { transport } = setupFaroBackedTransport();
+      jest.spyOn(transport as any, 'extendFaroSession').mockImplementation(() => {
+        throw new Error('session callback failed');
+      });
+      const listener = jest.fn();
+      transport.addReplayLimitListener(listener);
+      fetchMock.mockResolvedValueOnce({
+        ...sessionInvalidResponse(),
+        headers: {
+          get: (name) => {
+            if (name === 'X-Faro-Session-Status') return 'invalid';
+            if (name === 'X-Faro-Replay-Status') return 'limited';
+            return undefined;
+          },
+        },
+      });
+      const replayItem = {
+        ...item,
+        type: TransportItemType.EVENT,
+        payload: { name: 'faro.session_recording.event', timestamp: new Date(0).toISOString() },
+      };
+
+      await transport.send([replayItem]);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(transport.isReplayLimitPending()).toBe(false);
+    });
+
     it('ignores an invalid response whose session has already rotated in memory and storage', async () => {
       const { faro, transport } = setupFaroBackedTransport();
       faro.metas.add({ session: { id: 'A' } });

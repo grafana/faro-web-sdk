@@ -459,7 +459,13 @@ export class FetchTransport extends BaseTransport {
       response.headers.get(REPLAY_LIMIT_HEADER)?.replace(/^[\t ]+|[\t ]+$/g, '') === REPLAY_LIMIT_VALUE;
     if (replayLimited) this.pendingReplayLimitSignals++;
     if (response.status === ACCEPTED && response.headers.get('X-Faro-Session-Status') === 'invalid') {
-      this.extendFaroSession(this.config, this.logDebug.bind(this), requestSessionId);
+      try {
+        this.extendFaroSession(this.config, this.logDebug.bind(this), requestSessionId);
+      } catch (error) {
+        // Session callbacks are user code; a failure there must not turn an acknowledged
+        // request into a delivery failure or strand a pending replay-limit signal.
+        this.logWarn('Failed to update Faro session after an invalid-session response.', error);
+      }
     }
     response.text().catch(noop);
     return replayLimited;
