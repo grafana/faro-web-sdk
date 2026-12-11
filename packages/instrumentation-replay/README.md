@@ -37,6 +37,12 @@ The package exports `ReplayInstrumentation` and the types `ReplayInstrumentation
 and `MaskInputFn`. Pass an instance to `initializeFaro()` as shown above. Use `pauseRecording()` and
 `resumeRecording()` on that instance to control recording explicitly.
 
+If the collector reports that replay is limited, capture stops and the SDK emits a
+`faro.session_recording.limited` event with `{ reason: "usage_limit" }`. Replay remains paused until the
+next UTC month; calling `resumeRecording()` cannot override this limit. If capture is still eligible
+then, it starts a fresh recording without backfilling the paused period. This reset is best effort;
+the collector remains authoritative and can pause capture again.
+
 ## Supported Environments and Limitations
 
 Replay runs in browser pages, including the client-side portion of server-rendered applications. Initialize
@@ -115,6 +121,10 @@ Once initialized, a `ReplayInstrumentation` instance can also be controlled
 explicitly with `pauseRecording()` and `resumeRecording()`. Resuming starts a
 new rrweb recording with a fresh DOM checkpoint. An explicitly paused recording
 stays paused until `resumeRecording()` is called.
+
+When a collector reports that replay is limited, recording pauses and Faro emits
+`faro.session_recording.limited` with `{ reason: 'usage_limit' }`. The event is
+available to normal Faro event consumers.
 
 #### Sub-sampling example
 
