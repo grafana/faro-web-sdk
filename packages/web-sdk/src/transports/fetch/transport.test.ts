@@ -148,6 +148,33 @@ describe('reliable FetchTransport', () => {
     expect(listener).toHaveBeenCalledTimes(2);
   });
 
+  it('does not retry an acknowledged response when draining its body throws', async () => {
+    const replayItem = {
+      ...item,
+      type: TransportItemType.EVENT,
+      payload: { name: 'faro.session_recording.event', timestamp: new Date(0).toISOString() },
+    };
+    const { transport } = createTransport();
+    const listener = jest.fn();
+    transport.addReplayLimitStateListener(listener);
+    const bodyThrowingResponse = (replayStatus?: string) => ({
+      ...response(202, undefined, replayStatus),
+      text: () => {
+        throw new TypeError('response body already consumed');
+      },
+    });
+
+    fetchMock.mockResolvedValueOnce(bodyThrowingResponse('limited'));
+    await transport.send([replayItem]);
+    expect(transport.isReplayLimitPending()).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockResolvedValueOnce(bodyThrowingResponse());
+    await transport.send([item]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('classifies replay from the prepared body before awaiting dynamic headers', async () => {
     let resolveHeader: ((value: string) => void) | undefined;
     const header = jest.fn(
@@ -262,6 +289,35 @@ describe('reliable FetchTransport', () => {
     await sending;
 
     expect(listener).toHaveBeenCalledWith(false);
+    expect(transport.isReplayLimitPending()).toBe(false);
+  });
+
+  it('settles limited responses when a custom buffer returns before its producer', async () => {
+    const replayItem = {
+      ...item,
+      type: TransportItemType.EVENT,
+      payload: { name: 'faro.session_recording.event', timestamp: new Date(0).toISOString() },
+    };
+    const { transport } = createTransport();
+    const listener = jest.fn();
+    transport.addReplayLimitStateListener(listener);
+    const originalBuffer = transport.promiseBuffer;
+    let producerWork: PromiseLike<unknown> | undefined;
+    transport.promiseBuffer = {
+      add: (producer) => {
+        producerWork = originalBuffer.add(producer);
+        return Promise.resolve(undefined);
+      },
+    };
+    fetchMock.mockResolvedValueOnce(response(202, undefined, 'limited'));
+
+    await transport.send([replayItem]);
+    expect(transport.isReplayLimitPending()).toBe(false);
+    await jest.advanceTimersByTimeAsync(0);
+    await producerWork;
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(1);
     expect(transport.isReplayLimitPending()).toBe(false);
   });
 

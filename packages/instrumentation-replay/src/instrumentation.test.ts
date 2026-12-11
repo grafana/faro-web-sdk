@@ -335,7 +335,7 @@ describe('ReplayInstrumentation', () => {
       instrumentation = inst;
     });
 
-    it('keeps a peer-restored limit when removing an unrelated collector', () => {
+    it('clears a peer-restored limit when the collector set changes without reporter identity', async () => {
       const createReplayTransport = (scope: string) => ({
         addReplayLimitListener: () => jest.fn(),
         getReplayLimitScope: () => scope,
@@ -358,8 +358,45 @@ describe('ReplayInstrumentation', () => {
       transports.transports = [transports.transports[0]!];
       inst['handleReplayLimitTransportChange']();
 
-      expect(inst['replayLimitActive']).toBe(true);
-      expect(mockRecord).toHaveBeenCalledTimes(1);
+      await Promise.resolve();
+
+      expect(inst['replayLimitActive']).toBe(false);
+      expect(mockRecord).toHaveBeenCalledTimes(2);
+      instrumentation = inst;
+    });
+
+    it('reconciles capture when a pending transport is replaced at the same scope', async () => {
+      let onChange: (() => void) | undefined;
+      let pending = false;
+      const createReplayTransport = () => ({
+        addReplayLimitListener: () => jest.fn(),
+        getReplayLimitScope: () => 'https://collector.example/collect',
+        isReplayLimitPending: () => pending,
+      });
+      const transports = {
+        transports: [createReplayTransport()],
+        onChange: (listener: () => void) => {
+          onChange = listener;
+          return jest.fn();
+        },
+      };
+      const inst = new ReplayInstrumentation();
+      mockGetSession.mockReturnValue({ id: 'limit-session', attributes: { isSampled: 'true' } });
+      inst['api'] = { getSession: mockGetSession, pushEvent: mockPushEvent } as any;
+      inst['metas'] = { addListener: mockAddListener, capture: mockCapture } as any;
+      inst['transports'] = transports as any;
+      inst.initialize();
+      pending = true;
+      mockAddListener.mock.calls[0]![0]();
+      expect(inst['isRecording']).toBe(false);
+
+      pending = false;
+      transports.transports = [createReplayTransport()];
+      onChange!();
+      await Promise.resolve();
+
+      expect(inst['isRecording']).toBe(true);
+      expect(mockRecord).toHaveBeenCalledTimes(2);
       instrumentation = inst;
     });
 

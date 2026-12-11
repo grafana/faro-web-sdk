@@ -297,20 +297,26 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     const previousScopes = this.replayLimitScopes;
     const nextScopes = this.getReplayLimitScopes();
     const nextStorageKey = this.getReplayLimitStorageKey();
-    if (nextStorageKey === this.replayLimitStorageKey) return;
+    const currentMonth = replayLimitMonth(new Date());
+    if (nextStorageKey === this.replayLimitStorageKey) {
+      this.replayLimitScopes = nextScopes;
+      if (this.replayLimitActive && this.replayLimitMonthKey !== currentMonth) this.readReplayLimit();
+      this.checkAndUpdateRecording(true);
+      return;
+    }
 
     const preserveLimit =
       this.replayLimitActive &&
-      this.replayLimitMonthKey === replayLimitMonth(new Date()) &&
+      this.replayLimitMonthKey === currentMonth &&
       (this.replayLimitReporterScopes.size > 0
         ? [...this.replayLimitReporterScopes].some((scope) => nextScopes.includes(scope))
-        : previousScopes.length > 0 && previousScopes.some((scope) => nextScopes.includes(scope)));
+        : previousScopes.length > 0 && previousScopes.every((scope) => nextScopes.includes(scope)));
 
     this.replayLimitStorageKey = nextStorageKey;
     this.replayLimitScopes = nextScopes;
     this.replayLimitActive = preserveLimit;
     this.replayLimitStateKey = preserveLimit ? nextStorageKey : '';
-    this.replayLimitMonthKey = preserveLimit ? replayLimitMonth(new Date()) : '';
+    this.replayLimitMonthKey = preserveLimit ? currentMonth : '';
     if (!preserveLimit) this.replayLimitReporterScopes.clear();
     if (this.replayLimitTimer) clearTimeout(this.replayLimitTimer);
     this.replayLimitTimer = undefined;
@@ -470,7 +476,12 @@ export class ReplayInstrumentation extends BaseInstrumentation {
 
     if (sessionId === null) {
       if (this.isRecording) {
-        if (this.isManuallyPaused && this.recordingState && this.isReplayLimitBlocked()) {
+        if (
+          this.isManuallyPaused &&
+          this.recordingState &&
+          session.id === this.recordingState.sessionId &&
+          this.isReplayLimitBlocked()
+        ) {
           this.replayLimitManualPauseSessionId = this.recordingState.sessionId;
         }
         this.logDebug('Session is not eligible for replay (unsampled or missing id), stopping recording');
@@ -574,7 +585,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
 
     const storedMonth = value ? this.getReplayLimitMonthKey(value) : undefined;
     const limitedAt = value ? this.getReplayLimitTimestamp(value) : undefined;
-    if (limitedAt !== undefined) {
+    if (storedMonth !== undefined && limitedAt !== undefined) {
       const owner = getRecordingOwnerState(this.recordingOwnerNamespace);
       this.recordingStateStore?.abandonIfNotNewer(this.recordingState?.recordingId, limitedAt);
       this.recordingStateStore?.abandonIfNotNewer(owner.handoff?.recordingId, limitedAt);
@@ -599,8 +610,11 @@ export class ReplayInstrumentation extends BaseInstrumentation {
 
   private applyReplayLimit(propagate = true, reporterScope?: string): void {
     if (this.destroyed) return;
-    if (reporterScope) this.replayLimitReporterScopes.add(reporterScope);
     const currentMonth = replayLimitMonth(new Date());
+    if (this.replayLimitMonthKey && this.replayLimitMonthKey !== currentMonth) {
+      this.replayLimitReporterScopes.clear();
+    }
+    if (reporterScope) this.replayLimitReporterScopes.add(reporterScope);
     if (this.replayLimitActive && this.replayLimitMonthKey === currentMonth) return;
     this.replayLimitActive = true;
     this.replayLimitStateKey = this.replayLimitStorageKey;

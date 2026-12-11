@@ -143,17 +143,26 @@ export class FetchTransport extends BaseTransport {
     }
 
     this.pendingCustomSends++;
-    let replayLimitedMonth: string | undefined;
+    let customBufferSettled = false;
+    const replayLimitedMonths: string[] = [];
     try {
       await buffer.add(async () => {
-        replayLimitedMonth = await this.deliver(items);
+        const month = await this.deliver(items);
+        if (month !== undefined) {
+          if (customBufferSettled) {
+            this.finishReplayLimitSignal(month);
+          } else {
+            replayLimitedMonths.push(month);
+          }
+        }
       });
     } catch (error) {
       this.logError('Permanent delivery failure', { error, attempts: 0, elapsedTimeMs: 0 });
     } finally {
       this.pendingCustomSends--;
+      customBufferSettled = true;
+      replayLimitedMonths.forEach((month) => this.finishReplayLimitSignal(month));
     }
-    this.finishReplayLimitSignal(replayLimitedMonth);
   }
 
   private finishReplayLimitSignal(month: string | undefined): void {
@@ -469,9 +478,8 @@ export class FetchTransport extends BaseTransport {
     }
     try {
       response.text().catch(noop);
-    } catch (error) {
-      if (!replayLimited) throw error;
-      this.logWarn('Failed to consume a successful replay-limit response body.', error);
+    } catch {
+      // Body draining is best-effort and must not turn any HTTP response into a retry.
     }
     return replayLimited;
   }
