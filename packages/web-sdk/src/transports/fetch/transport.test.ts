@@ -124,6 +124,54 @@ describe('reliable FetchTransport', () => {
     fetchMock.mockResolvedValueOnce(response(202, undefined, 'limited'));
     await transport.send([replayItem, item]);
     expect(listener).toHaveBeenCalledTimes(2);
+
+    const limitEvent = {
+      ...replayItem,
+      payload: { name: 'faro.session_recording.limited', timestamp: new Date(0).toISOString() },
+    };
+    fetchMock.mockResolvedValueOnce(response(202, undefined, 'limited'));
+    await transport.send([limitEvent]);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    fetchMock.mockResolvedValueOnce(response(503, undefined, 'limited')).mockResolvedValueOnce(response(202));
+    const retrying = transport.send([replayItem]);
+    await jest.advanceTimersByTimeAsync(1100);
+    await retrying;
+    expect(fetchMock).toHaveBeenCalledTimes(7);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    fetchMock.mockResolvedValueOnce(response(202, undefined, 'Limited'));
+    await transport.send([replayItem]);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it('classifies replay from the prepared body before awaiting dynamic headers', async () => {
+    let resolveHeader: ((value: string) => void) | undefined;
+    const header = jest.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveHeader = resolve;
+        })
+    );
+    const replayItem = {
+      ...item,
+      type: TransportItemType.EVENT,
+      payload: { name: 'faro.session_recording.event', timestamp: new Date(0).toISOString() },
+    };
+    const { transport } = createTransport({ requestOptions: { headers: { Authorization: header } } });
+    const listener = jest.fn();
+    transport.addReplayLimitListener(listener);
+    fetchMock.mockResolvedValueOnce(response(202, undefined, 'limited'));
+
+    const sending = transport.send([replayItem]);
+    expect(header).toHaveBeenCalledTimes(1);
+    replayItem.payload.name = 'faro.session_recording.limited';
+    resolveHeader!('token');
+    await sending;
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(fetchMock.mock.calls[0]![1].body as string);
+    expect(body.events[0].name).toBe('faro.session_recording.event');
   });
 
   it('notifies replay-limit listeners after releasing its delivery slot', async () => {

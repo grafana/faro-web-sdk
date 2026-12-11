@@ -103,6 +103,22 @@ describe('ReplayInstrumentation', () => {
       expect(inst['replayLimitActive']).toBe(false);
     });
 
+    it('keeps a newer month latch when an older expiry timer runs late', () => {
+      jest.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z') });
+      const inst = initSampled();
+      instrumentation = inst;
+      inst['applyReplayLimit']();
+      const key = inst['replayLimitStorageKey'];
+
+      jest.advanceTimersByTime(2_147_000_000);
+      jest.setSystemTime(new Date('2026-02-01T00:00:00Z'));
+      window.localStorage.setItem(key, JSON.stringify({ limitedAt: Date.now(), monthKey: '2026-2' }));
+      jest.advanceTimersByTime(2_147_000_000);
+
+      expect(inst['replayLimitActive']).toBe(true);
+      expect(window.localStorage.getItem(key)).toContain('2026-2');
+    });
+
     it('restores a current-month latch on reload and propagates storage events across instances', () => {
       const first = initSampled();
       first['applyReplayLimit']();
@@ -123,9 +139,47 @@ describe('ReplayInstrumentation', () => {
       window.dispatchEvent(storageEvent);
       expect(sibling['replayLimitActive']).toBe(true);
       expect(mockRecord).toHaveBeenCalledTimes(1);
+      expect(mockPushEvent.mock.calls.filter(([name]) => name === 'faro.session_recording.limited')).toHaveLength(1);
 
       reloaded.destroy();
       instrumentation = sibling;
+    });
+
+    it('ignores stale peer notifications from a previous UTC month', () => {
+      jest.useFakeTimers({ now: new Date('2026-02-01T00:00:00Z') });
+      const inst = initSampled();
+      instrumentation = inst;
+      const key = inst['replayLimitStorageKey'];
+      const staleState = { limitedAt: Date.parse('2026-01-01T00:00:00Z'), monthKey: '2026-1' };
+      const storageEvent = new Event('storage') as StorageEvent;
+      Object.defineProperties(storageEvent, { key: { value: key }, newValue: { value: JSON.stringify(staleState) } });
+      window.dispatchEvent(storageEvent);
+      inst['replayLimitMessageListener']({ data: staleState } as MessageEvent);
+
+      expect(inst['replayLimitActive']).toBe(false);
+      expect(mockRecord).toHaveBeenCalledTimes(1);
+      expect(mockPushEvent.mock.calls.filter(([name]) => name === 'faro.session_recording.limited')).toHaveLength(0);
+    });
+
+    it('rechecks the persisted latch before restarting from BFCache', () => {
+      const inst = initSampled();
+      instrumentation = inst;
+      const key = inst['replayLimitStorageKey'];
+      const stop = mockRecord.mock.results[0]!.value as jest.Mock;
+      inst['pageHideListener']();
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({
+          limitedAt: Date.now(),
+          monthKey: `${new Date().getUTCFullYear()}-${new Date().getUTCMonth() + 1}`,
+        })
+      );
+      inst['pageShowListener']({ persisted: true } as PageTransitionEvent);
+
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(inst['replayLimitActive']).toBe(true);
+      expect(mockRecord).toHaveBeenCalledTimes(1);
+      expect(mockPushEvent.mock.calls.filter(([name]) => name === 'faro.session_recording.started')).toHaveLength(1);
     });
 
     it('stops capture and emits one Faro event when the replay limit is reached', () => {
@@ -152,9 +206,88 @@ describe('ReplayInstrumentation', () => {
       onLimit!();
       expect(stop).toHaveBeenCalledTimes(1);
       expect(addBeforeSendHooks).not.toHaveBeenCalled();
-      const limitEvent = mockPushEvent.mock.calls.find(([name]) => name === 'faro.session_recording.limited');
-      expect(limitEvent).toEqual(['faro.session_recording.limited', { reason: 'usage_limit' }]);
-      expect(stop.mock.invocationCallOrder[0]).toBeLessThan(mockPushEvent.mock.invocationCallOrder.at(-1)!);
+      const limitEventIndexes = mockPushEvent.mock.calls.flatMap(([name], index) =>
+        name === 'faro.session_recording.limited' ? [index] : []
+      );
+      expect(limitEventIndexes).toHaveLength(1);
+      expect(mockPushEvent.mock.calls[limitEventIndexes[0]!]).toEqual([
+        'faro.session_recording.limited',
+        { reason: 'usage_limit' },
+      ]);
+      expect(stop.mock.invocationCallOrder[0]).toBeLessThan(
+        mockPushEvent.mock.invocationCallOrder[limitEventIndexes[0]!]!
+      );
+      instrumentation = inst;
+    });
+
+    it('subscribes to replacement transports and detaches from removed transports', () => {
+      const createReplayTransport = (scope: string) => {
+        const listeners = new Set<() => void>();
+        return {
+          listeners,
+          addReplayLimitListener: (listener: () => void) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+          getReplayLimitScope: () => scope,
+        };
+      };
+      const firstTransport = createReplayTransport('https://collector.example/first');
+      const secondTransport = createReplayTransport('https://collector.example/second');
+      let onChange: (() => void) | undefined;
+      const transports = {
+        transports: [firstTransport],
+        onChange: (listener: () => void) => {
+          onChange = listener;
+          return jest.fn();
+        },
+      };
+      const inst = new ReplayInstrumentation();
+      mockGetSession.mockReturnValue({ id: 'limit-session', attributes: { isSampled: 'true' } });
+      inst['api'] = { getSession: mockGetSession, pushEvent: mockPushEvent } as any;
+      inst['metas'] = { addListener: mockAddListener, capture: mockCapture } as any;
+      inst['transports'] = transports as any;
+      inst.initialize();
+      const oldStorageKey = inst['replayLimitStorageKey'];
+
+      transports.transports = [secondTransport];
+      onChange!();
+      expect(firstTransport.listeners.size).toBe(0);
+      expect(secondTransport.listeners.size).toBe(1);
+      expect(inst['replayLimitStorageKey']).not.toBe(oldStorageKey);
+
+      [...secondTransport.listeners][0]!();
+      expect(inst['replayLimitActive']).toBe(true);
+      expect(mockPushEvent.mock.calls.filter(([name]) => name === 'faro.session_recording.limited')).toHaveLength(1);
+      instrumentation = inst;
+    });
+
+    it('does not recreate the expiry timer when the limit event destroys the instrumentation', () => {
+      let onLimit: (() => void) | undefined;
+      const transport = {
+        addReplayLimitListener: (listener: () => void) => {
+          onLimit = listener;
+          return jest.fn();
+        },
+        getReplayLimitScope: () => 'https://collector.example/collect',
+      };
+      const inst = new ReplayInstrumentation();
+      const pushEvent = jest.fn((name: string) => {
+        if (name === 'faro.session_recording.limited') inst.destroy();
+      });
+      mockGetSession.mockReturnValue({ id: 'limit-session', attributes: { isSampled: 'true' } });
+      inst['api'] = { getSession: mockGetSession, pushEvent } as any;
+      inst['metas'] = { addListener: mockAddListener, capture: mockCapture } as any;
+      inst['transports'] = { transports: [transport] } as any;
+      inst.initialize();
+      const stop = mockRecord.mock.results[0]!.value as jest.Mock;
+
+      onLimit!();
+
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(inst['destroyed']).toBe(true);
+      expect(inst['replayLimitTimer']).toBeUndefined();
+      expect(pushEvent).toHaveBeenCalledWith('faro.session_recording.limited', { reason: 'usage_limit' });
       instrumentation = inst;
     });
   });

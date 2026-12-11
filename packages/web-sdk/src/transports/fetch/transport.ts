@@ -5,7 +5,6 @@ import {
   genShortID,
   getTransportBody,
   noop,
-  TransportItemType,
   VERSION,
 } from '@grafana/faro-core';
 import type { Config, Patterns, PromiseBuffer, PromiseProducer, TransportItem } from '@grafana/faro-core';
@@ -229,6 +228,7 @@ export class FetchTransport extends BaseTransport {
     const transportBody = getTransportBody(items);
     const sessionId = transportBody.meta.session?.id;
     const jsonBody = JSON.stringify(transportBody);
+    const hasReplay = transportBody.events?.some((event) => event.name === REPLAY_EVENT_NAME) ?? false;
 
     const { headers = {}, ...requestOptions } = this.options.requestOptions ?? {};
     const { keepalive: _keepalive, signal: _signal, ...requestOptionsWithoutManagedFields } = requestOptions;
@@ -250,10 +250,7 @@ export class FetchTransport extends BaseTransport {
     return {
       bodySize,
       sessionId,
-      hasReplay: items.some(
-        (item) =>
-          item.type === TransportItemType.EVENT && (item.payload as { name?: string }).name === REPLAY_EVENT_NAME
-      ),
+      hasReplay,
       requestInit: {
         method: 'POST',
         headers: {
