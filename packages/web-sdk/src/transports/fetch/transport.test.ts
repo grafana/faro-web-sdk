@@ -174,7 +174,7 @@ describe('reliable FetchTransport', () => {
     expect(body.events[0].name).toBe('faro.session_recording.event');
   });
 
-  it('notifies replay-limit listeners after releasing its delivery slot', async () => {
+  it('notifies replay-limit listeners after releasing wrapped promise and delivery buffers', async () => {
     const replayItem = {
       ...item,
       type: TransportItemType.EVENT,
@@ -185,6 +185,8 @@ describe('reliable FetchTransport', () => {
       payload: { name: 'faro.session_recording.limited', timestamp: new Date(0).toISOString() },
     };
     const { transport, internalLogger } = createTransport({ bufferSize: 1 });
+    const originalBuffer = transport.promiseBuffer;
+    transport.promiseBuffer = { add: (producer) => originalBuffer.add(producer) };
     let notificationSending: Promise<void> | undefined;
     const listener = jest.fn(() => {
       notificationSending = transport.send([limitEvent]);

@@ -136,18 +136,22 @@ export class FetchTransport extends BaseTransport {
   async send(items: TransportItem[]): Promise<void> {
     const buffer = this.promiseBuffer;
     if (buffer === this.defaultPromiseBuffer && buffer.add === this.defaultBufferAdd) {
-      await this.deliver(items);
+      if (await this.deliver(items)) this.notifyReplayLimitListeners();
       return;
     }
 
     this.pendingCustomSends++;
+    let replayLimited = false;
     try {
-      await buffer.add(() => this.deliver(items));
+      await buffer.add(async () => {
+        replayLimited = await this.deliver(items);
+      });
     } catch (error) {
       this.logError('Permanent delivery failure', { error, attempts: 0, elapsedTimeMs: 0 });
     } finally {
       this.pendingCustomSends--;
     }
+    if (replayLimited) this.notifyReplayLimitListeners();
   }
 
   addReplayLimitListener(listener: () => void): () => void {
@@ -175,7 +179,7 @@ export class FetchTransport extends BaseTransport {
     }
   }
 
-  private async deliver(items: TransportItem[]): Promise<void> {
+  private async deliver(items: TransportItem[]): Promise<boolean> {
     const reservation = this.deliveryQueue.reserve();
     if (!reservation) {
       this.logError('Permanent delivery failure', {
@@ -183,7 +187,7 @@ export class FetchTransport extends BaseTransport {
         attempts: 0,
         elapsedTimeMs: 0,
       });
-      return;
+      return false;
     }
 
     let replayLimited = false;
@@ -209,7 +213,7 @@ export class FetchTransport extends BaseTransport {
     } finally {
       reservation.release();
     }
-    if (replayLimited) this.notifyReplayLimitListeners();
+    return replayLimited;
   }
 
   override getIgnoreUrls(): Patterns {

@@ -121,6 +121,18 @@ export class ReplayRecordingStateStore {
   // Revocation must survive failed pointer writes and later clean checkpoints.
   abandon(recordingId: string): void {
     this.abandonedRecordingIds.add(recordingId);
+    if (this.readPointer() === recordingId) {
+      try {
+        this.tabStorage?.removeItem(this.pointerKey);
+      } catch {
+        // A stale pointer can only cost continuity after a reload.
+      }
+    }
+  }
+
+  abandonCurrent(): void {
+    const recordingId = this.readPointer();
+    if (recordingId !== undefined) this.abandon(recordingId);
   }
 
   checkpoint(state: ReplayRecordingState): boolean {

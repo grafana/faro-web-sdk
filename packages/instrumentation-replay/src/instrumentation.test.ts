@@ -178,17 +178,19 @@ describe('ReplayInstrumentation', () => {
       expect(mockPushEvent.mock.calls.filter(([name]) => name === 'faro.session_recording.limited')).toHaveLength(0);
     });
 
-    it('rechecks the persisted latch before restarting from BFCache', () => {
+    it('rechecks the persisted latch before restarting from BFCache and starts a fresh recording after rollover', async () => {
+      jest.useFakeTimers({ now: new Date('2026-01-31T23:59:00Z') });
       const inst = initSampled();
       instrumentation = inst;
       const key = inst['replayLimitStorageKey'];
+      const originalRecordingId = inst['recordingState']!.recordingId;
       const stop = mockRecord.mock.results[0]!.value as jest.Mock;
       inst['pageHideListener']();
       window.localStorage.setItem(
         key,
         JSON.stringify({
           limitedAt: Date.now(),
-          monthKey: `${new Date().getUTCFullYear()}-${new Date().getUTCMonth() + 1}`,
+          monthKey: '2026-1',
         })
       );
       inst['pageShowListener']({ persisted: true } as PageTransitionEvent);
@@ -197,6 +199,11 @@ describe('ReplayInstrumentation', () => {
       expect(inst['replayLimitActive']).toBe(true);
       expect(mockRecord).toHaveBeenCalledTimes(1);
       expect(mockPushEvent.mock.calls.filter(([name]) => name === 'faro.session_recording.started')).toHaveLength(1);
+
+      jest.setSystemTime(new Date('2026-02-01T00:00:00Z'));
+      await jest.advanceTimersByTimeAsync(60_001);
+
+      expect(inst['recordingState']!.recordingId).not.toBe(originalRecordingId);
     });
 
     it('stops capture and emits one Faro event when the replay limit is reached', () => {
@@ -277,6 +284,47 @@ describe('ReplayInstrumentation', () => {
 
       expect(inst['replayLimitActive']).toBe(false);
       expect(mockRecord).toHaveBeenCalledTimes(2);
+      instrumentation = inst;
+    });
+
+    it('rebinds response listeners and latch scope when transports change', () => {
+      const createReplayTransport = (scope: string) => {
+        const listeners = new Set<() => void>();
+        return {
+          addReplayLimitListener: (listener: () => void) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+          getReplayLimitScope: () => scope,
+          signalLimit: () => listeners.forEach((listener) => listener()),
+        };
+      };
+      let onChange: (() => void) | undefined;
+      const firstTransport = createReplayTransport('https://collector.example/first');
+      const secondTransport = createReplayTransport('https://collector.example/second');
+      const transports = {
+        transports: [firstTransport],
+        onChange: (listener: () => void) => {
+          onChange = listener;
+          return jest.fn();
+        },
+      };
+      const inst = new ReplayInstrumentation();
+      mockGetSession.mockReturnValue({ id: 'limit-session', attributes: { isSampled: 'true' } });
+      inst['api'] = { getSession: mockGetSession, pushEvent: mockPushEvent } as any;
+      inst['metas'] = { addListener: mockAddListener, capture: mockCapture } as any;
+      inst['transports'] = transports as any;
+      inst.initialize();
+      firstTransport.signalLimit();
+
+      transports.transports = [secondTransport];
+      onChange!();
+      firstTransport.signalLimit();
+      secondTransport.signalLimit();
+
+      expect(inst['replayLimitActive']).toBe(true);
+      expect(mockRecord).toHaveBeenCalledTimes(2);
+      expect(mockPushEvent.mock.calls.filter(([name]) => name === 'faro.session_recording.limited')).toHaveLength(2);
       instrumentation = inst;
     });
 

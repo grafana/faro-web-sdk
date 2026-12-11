@@ -116,6 +116,10 @@ explicitly with `pauseRecording()` and `resumeRecording()`. Resuming starts a
 new rrweb recording with a fresh DOM checkpoint. An explicitly paused recording
 stays paused until `resumeRecording()` is called.
 
+When a collector reports that replay is limited, recording pauses and Faro emits
+`faro.session_recording.limited` with `{ reason: 'usage_limit' }`. The event is
+available to normal Faro event consumers.
+
 #### Sub-sampling example
 
 ```typescript
