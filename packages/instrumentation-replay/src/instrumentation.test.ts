@@ -335,6 +335,46 @@ describe('ReplayInstrumentation', () => {
       instrumentation = inst;
     });
 
+    it('does not carry a limit into the next month when transports change', async () => {
+      jest.useFakeTimers({ now: new Date('2026-01-31T23:59:00Z') });
+      const createReplayTransport = (scope: string) => ({
+        addReplayLimitListener: () => jest.fn(),
+        getReplayLimitScope: () => scope,
+      });
+      const transports = { transports: [createReplayTransport('https://collector.example/first')] };
+      const inst = new ReplayInstrumentation();
+      mockGetSession.mockReturnValue({ id: 'limit-session', attributes: { isSampled: 'true' } });
+      inst['api'] = { getSession: mockGetSession, pushEvent: mockPushEvent } as any;
+      inst['metas'] = { addListener: mockAddListener, capture: mockCapture } as any;
+      inst['transports'] = transports as any;
+      inst.initialize();
+      inst['applyReplayLimit']();
+
+      jest.setSystemTime(new Date('2026-02-01T00:00:00Z'));
+      transports.transports = [transports.transports[0]!, createReplayTransport('https://collector.example/second')];
+      inst['handleReplayLimitTransportChange']();
+      await Promise.resolve();
+
+      expect(inst['replayLimitActive']).toBe(false);
+      expect(mockRecord).toHaveBeenCalledTimes(2);
+      instrumentation = inst;
+    });
+
+    it('does not resume capture while a replay-limit response is pending', () => {
+      const inst = initSampled();
+      const transport = { isReplayLimitPending: () => true };
+      inst['transports'] = { transports: [transport] } as any;
+      inst.pauseRecording();
+
+      inst.resumeRecording();
+
+      expect(inst['isRecording']).toBe(false);
+      expect(inst['isPaused']).toBe(false);
+      expect(mockRecord).toHaveBeenCalledTimes(1);
+      expect(mockPushEvent).not.toHaveBeenCalledWith('faro.session_recording.resumed', expect.anything());
+      instrumentation = inst;
+    });
+
     it('does not recreate the expiry timer when the limit event destroys the instrumentation', () => {
       let onLimit: (() => void) | undefined;
       const transport = {

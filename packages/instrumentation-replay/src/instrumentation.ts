@@ -301,9 +301,10 @@ export class ReplayInstrumentation extends BaseInstrumentation {
 
     const preserveLimit =
       this.replayLimitActive &&
+      this.replayLimitMonthKey === replayLimitMonth(new Date()) &&
       (this.replayLimitReporterScopes.size > 0
         ? [...this.replayLimitReporterScopes].some((scope) => nextScopes.includes(scope))
-        : previousScopes.every((scope) => nextScopes.includes(scope)));
+        : previousScopes.length > 0 && previousScopes.every((scope) => nextScopes.includes(scope)));
 
     this.replayLimitStorageKey = nextStorageKey;
     this.replayLimitScopes = nextScopes;
@@ -468,6 +469,9 @@ export class ReplayInstrumentation extends BaseInstrumentation {
 
     if (sessionId === null) {
       if (this.isRecording) {
+        if (this.isManuallyPaused && this.recordingState && this.isReplayLimitBlocked()) {
+          this.replayLimitManualPauseSessionId = this.recordingState.sessionId;
+        }
         this.logDebug('Session is not eligible for replay (unsampled or missing id), stopping recording');
         this.stopRecording();
       } else {
@@ -529,20 +533,20 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     const sessionId = session.id ?? null;
     const isSampled = session.attributes?.['isSampled'] === 'true';
 
-    const limitSignalPending = (this.transports.transports ?? []).some((transport) =>
-      (transport as typeof transport & { isReplayLimitPending?: () => boolean }).isReplayLimitPending?.()
-    );
-    if (
-      this.replayLimitActive ||
-      limitSignalPending ||
-      sessionId === null ||
-      !isSampled ||
-      !this.shouldReplaySample(sessionId)
-    ) {
+    if (this.isReplayLimitBlocked() || sessionId === null || !isSampled || !this.shouldReplaySample(sessionId)) {
       return null;
     }
 
     return sessionId;
+  }
+
+  private isReplayLimitBlocked(): boolean {
+    return (
+      this.replayLimitActive ||
+      (this.transports.transports ?? []).some((transport) =>
+        (transport as typeof transport & { isReplayLimitPending?: () => boolean }).isReplayLimitPending?.()
+      )
+    );
   }
 
   private readReplayLimit(): void {
@@ -778,7 +782,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
 
   // Passive: capture reconciliation must happen before validating the attempt.
   private isRecordingSessionEligible(): boolean {
-    if (this.destroyed || this.pageHidden || !this.recordingState) {
+    if (this.destroyed || this.pageHidden || !this.recordingState || this.isReplayLimitBlocked()) {
       return false;
     }
 

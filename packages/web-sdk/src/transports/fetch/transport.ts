@@ -467,7 +467,12 @@ export class FetchTransport extends BaseTransport {
         this.logWarn('Failed to update Faro session after an invalid-session response.', error);
       }
     }
-    response.text().catch(noop);
+    try {
+      response.text().catch(noop);
+    } catch (error) {
+      if (!replayLimited) throw error;
+      this.logWarn('Failed to consume a successful replay-limit response body.', error);
+    }
     return replayLimited;
   }
 
