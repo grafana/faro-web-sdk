@@ -112,7 +112,7 @@ describe('ReplayInstrumentation', () => {
 
       jest.advanceTimersByTime(2_147_000_000);
       jest.setSystemTime(new Date('2026-02-01T00:00:00Z'));
-      window.localStorage.setItem(key, JSON.stringify({ limitedAt: Date.now(), monthKey: '2026-2' }));
+      inst['applyReplayLimit']();
       jest.advanceTimersByTime(2_147_000_000);
 
       expect(inst['replayLimitActive']).toBe(true);
@@ -255,58 +255,6 @@ describe('ReplayInstrumentation', () => {
       expect(inst['isRecording']).toBe(true);
     });
 
-    it('subscribes to replacement transports and detaches from removed transports', () => {
-      const createReplayTransport = (scope: string) => {
-        const listeners = new Set<() => void>();
-        return {
-          listeners,
-          addReplayLimitListener: (listener: () => void) => {
-            listeners.add(listener);
-            return () => listeners.delete(listener);
-          },
-          getReplayLimitScope: () => scope,
-        };
-      };
-      const firstTransport = createReplayTransport('https://collector.example/first');
-      const secondTransport = createReplayTransport('https://collector.example/second');
-      const consoleTransport = {} as typeof secondTransport;
-      let onChange: (() => void) | undefined;
-      const transports = {
-        transports: [firstTransport, secondTransport],
-        onChange: (listener: () => void) => {
-          onChange = listener;
-          return jest.fn();
-        },
-      };
-      const inst = new ReplayInstrumentation();
-      mockGetSession.mockReturnValue({ id: 'limit-session', attributes: { isSampled: 'true' } });
-      inst['api'] = { getSession: mockGetSession, pushEvent: mockPushEvent } as any;
-      inst['metas'] = { addListener: mockAddListener, capture: mockCapture } as any;
-      inst['transports'] = transports as any;
-      inst.initialize();
-      const oldStorageKey = inst['replayLimitStorageKey'];
-
-      [...firstTransport.listeners][0]!();
-      expect(inst['replayLimitActive']).toBe(true);
-      expect(mockPushEvent.mock.calls.filter(([name]) => name === 'faro.session_recording.limited')).toHaveLength(1);
-
-      transports.transports = [firstTransport, secondTransport, consoleTransport];
-      onChange!();
-      expect(inst['replayLimitActive']).toBe(true);
-      expect(inst['replayLimitStorageKey']).toBe(oldStorageKey);
-
-      transports.transports = [firstTransport, consoleTransport];
-      onChange!();
-      expect(secondTransport.listeners.size).toBe(0);
-      expect(inst['replayLimitActive']).toBe(true);
-
-      transports.transports = [consoleTransport];
-      onChange!();
-      expect(firstTransport.listeners.size).toBe(0);
-      expect(inst['replayLimitActive']).toBe(false);
-      instrumentation = inst;
-    });
-
     it('does not carry an in-memory limit to a different collector after reinitialization', () => {
       const createReplayTransport = (scope: string) => ({
         addReplayLimitListener: () => jest.fn(),
@@ -321,7 +269,7 @@ describe('ReplayInstrumentation', () => {
       inst['metas'] = { addListener: mockAddListener, capture: mockCapture } as any;
       inst['transports'] = transports as any;
       inst.initialize();
-      inst['applyReplayLimit'](inst['normalizeReplayLimitScope'](transports.transports[0]!.getReplayLimitScope()));
+      inst['applyReplayLimit']();
       inst.destroy();
 
       transports.transports = [createReplayTransport('https://collector.example/second')];
