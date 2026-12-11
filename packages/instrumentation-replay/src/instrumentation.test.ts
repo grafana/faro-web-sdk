@@ -335,6 +335,34 @@ describe('ReplayInstrumentation', () => {
       instrumentation = inst;
     });
 
+    it('keeps a peer-restored limit when removing an unrelated collector', () => {
+      const createReplayTransport = (scope: string) => ({
+        addReplayLimitListener: () => jest.fn(),
+        getReplayLimitScope: () => scope,
+      });
+      const transports = {
+        transports: [
+          createReplayTransport('https://collector.example/first'),
+          createReplayTransport('https://collector.example/second'),
+        ],
+      };
+      const inst = new ReplayInstrumentation();
+      mockGetSession.mockReturnValue({ id: 'limit-session', attributes: { isSampled: 'true' } });
+      inst['api'] = { getSession: mockGetSession, pushEvent: mockPushEvent } as any;
+      inst['metas'] = { addListener: mockAddListener, capture: mockCapture } as any;
+      inst['transports'] = transports as any;
+      inst.initialize();
+      // A peer or a reload restores only month/timestamp, not the reporting scope.
+      inst['applyReplayLimit'](false);
+
+      transports.transports = [transports.transports[0]!];
+      inst['handleReplayLimitTransportChange']();
+
+      expect(inst['replayLimitActive']).toBe(true);
+      expect(mockRecord).toHaveBeenCalledTimes(1);
+      instrumentation = inst;
+    });
+
     it('does not carry a limit into the next month when transports change', async () => {
       jest.useFakeTimers({ now: new Date('2026-01-31T23:59:00Z') });
       const createReplayTransport = (scope: string) => ({

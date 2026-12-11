@@ -304,7 +304,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
       this.replayLimitMonthKey === replayLimitMonth(new Date()) &&
       (this.replayLimitReporterScopes.size > 0
         ? [...this.replayLimitReporterScopes].some((scope) => nextScopes.includes(scope))
-        : previousScopes.length > 0 && previousScopes.every((scope) => nextScopes.includes(scope)));
+        : previousScopes.length > 0 && previousScopes.some((scope) => nextScopes.includes(scope)));
 
     this.replayLimitStorageKey = nextStorageKey;
     this.replayLimitScopes = nextScopes;
@@ -316,10 +316,12 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     this.replayLimitTimer = undefined;
     this.closeReplayLimitChannel();
     if (preserveLimit) {
+      this.openReplayLimitChannel();
       this.persistReplayLimitState();
       this.scheduleReplayLimitExpiry();
     } else {
       this.readReplayLimit();
+      this.openReplayLimitChannel();
     }
     if (this.replayLimitActive && this.recordingState) {
       if (this.isManuallyPaused) this.replayLimitManualPauseSessionId = this.recordingState.sessionId;
@@ -327,7 +329,6 @@ export class ReplayInstrumentation extends BaseInstrumentation {
       this.stopRecording();
       this.recordingState = undefined;
     }
-    this.openReplayLimitChannel();
     this.checkAndUpdateRecording(true);
   }
 
