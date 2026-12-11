@@ -1,12 +1,4 @@
-import {
-  BaseInstrumentation,
-  captureMetas,
-  clampSamplingRate,
-  genShortID,
-  TransportItemType,
-  VERSION,
-} from '@grafana/faro-core';
-import type { BeforeSendHook, TransportItem } from '@grafana/faro-core';
+import { BaseInstrumentation, captureMetas, clampSamplingRate, genShortID, VERSION } from '@grafana/faro-core';
 import { record, type recordOptions } from '@grafana/rrweb';
 import { EventType, type eventWithTime } from '@grafana/rrweb-types';
 
@@ -18,6 +10,7 @@ const faroSessionReplayEventName = 'faro.session_recording.event';
 const faroSessionReplayStartedEventName = 'faro.session_recording.started';
 const faroSessionReplayPausedEventName = 'faro.session_recording.paused';
 const faroSessionReplayResumedEventName = 'faro.session_recording.resumed';
+const faroSessionReplayLimitedEventName = 'faro.session_recording.limited';
 
 // When localStorage cannot be accessed or written, checkpoints live only as long as this
 // Document: same-document replacement still continues, cross-Document navigation starts a
@@ -108,14 +101,6 @@ export class ReplayInstrumentation extends BaseInstrumentation {
   private pendingStart: boolean = false;
   private destroyed: boolean = false;
   private replayLimitActive = false;
-  private readonly replayItemHook: BeforeSendHook = (item: TransportItem) => {
-    const payload = item.payload as { name?: string };
-    return this.replayLimitActive &&
-      item.type === TransportItemType.EVENT &&
-      payload.name === faroSessionReplayEventName
-      ? null
-      : item;
-  };
   private replayLimitStorageKey = '';
   private replayLimitMonthKey = '';
   private replayLimitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -232,7 +217,6 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     ]);
     this.replayLimitStorageKey = replayLimitKeyPrefix + replayLimitHash(replayLimitScope);
     this.readReplayLimit();
-    this.transports.addBeforeSendHooks?.(this.replayItemHook);
     this.replayLimitUnsubscribers = (this.transports.transports ?? []).flatMap((transport) =>
       transport.addReplayLimitListener ? [transport.addReplayLimitListener(() => this.applyReplayLimit())] : []
     );
@@ -432,6 +416,11 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     if (this.recordingState) this.recordingStateStore?.abandon(this.recordingState.recordingId);
     this.stopRecording();
     this.recordingState = undefined;
+    try {
+      this.api.pushEvent(faroSessionReplayLimitedEventName, { reason: 'usage_limit' });
+    } catch (err) {
+      this.logWarn(`Failed to push ${faroSessionReplayLimitedEventName} event`, err);
+    }
     this.scheduleReplayLimitExpiry();
   }
 
@@ -987,7 +976,6 @@ export class ReplayInstrumentation extends BaseInstrumentation {
 
   destroy(): void {
     this.destroyed = true;
-    this.transports.removeBeforeSendHooks?.(this.replayItemHook);
     this.replayLimitUnsubscribers.forEach((unsubscribe) => unsubscribe());
     this.replayLimitUnsubscribers = [];
     window.removeEventListener('storage', this.replayLimitStorageListener);

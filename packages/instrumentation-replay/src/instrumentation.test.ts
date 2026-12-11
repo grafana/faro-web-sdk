@@ -5,7 +5,6 @@ import {
   initializeFaro,
   type TransportBody,
   type TransportItem,
-  TransportItemType,
 } from '@grafana/faro-core';
 import { mockConfig } from '@grafana/faro-core/src/testUtils';
 import { EventType } from '@grafana/rrweb-types';
@@ -129,9 +128,9 @@ describe('ReplayInstrumentation', () => {
       instrumentation = sibling;
     });
 
-    it('stops capture and filters queued replay items while preserving ordinary telemetry', () => {
+    it('stops capture and emits one Faro event when the replay limit is reached', () => {
       let onLimit: (() => void) | undefined;
-      let beforeSend: ((item: any) => any) | undefined;
+      const addBeforeSendHooks = jest.fn();
       const transport = {
         addReplayLimitListener: (listener: () => void) => {
           onLimit = listener;
@@ -145,20 +144,17 @@ describe('ReplayInstrumentation', () => {
       inst['metas'] = { addListener: mockAddListener, capture: mockCapture } as any;
       inst['transports'] = {
         transports: [transport],
-        addBeforeSendHooks: (hook: (item: any) => any) => {
-          beforeSend = hook;
-        },
-        removeBeforeSendHooks: jest.fn(),
+        addBeforeSendHooks,
       } as any;
       inst.initialize();
       const stop = mockRecord.mock.results[0]!.value as jest.Mock;
       onLimit!();
+      onLimit!();
       expect(stop).toHaveBeenCalledTimes(1);
-      expect(
-        beforeSend!({ type: TransportItemType.EVENT, payload: { name: 'faro.session_recording.event' } })
-      ).toBeNull();
-      const logItem = { type: TransportItemType.LOG, payload: { message: 'preserve' } };
-      expect(beforeSend!(logItem)).toBe(logItem);
+      expect(addBeforeSendHooks).not.toHaveBeenCalled();
+      const limitEvent = mockPushEvent.mock.calls.find(([name]) => name === 'faro.session_recording.limited');
+      expect(limitEvent).toEqual(['faro.session_recording.limited', { reason: 'usage_limit' }]);
+      expect(stop.mock.invocationCallOrder[0]).toBeLessThan(mockPushEvent.mock.invocationCallOrder.at(-1)!);
       instrumentation = inst;
     });
   });
