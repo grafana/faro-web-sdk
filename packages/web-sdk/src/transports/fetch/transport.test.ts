@@ -143,6 +143,9 @@ describe('reliable FetchTransport', () => {
     fetchMock.mockResolvedValueOnce(response(202, undefined, 'Limited'));
     await transport.send([replayItem]);
     expect(listener).toHaveBeenCalledTimes(2);
+    fetchMock.mockResolvedValueOnce(response(202, undefined, '\u00a0limited\u00a0'));
+    await transport.send([replayItem]);
+    expect(listener).toHaveBeenCalledTimes(2);
   });
 
   it('classifies replay from the prepared body before awaiting dynamic headers', async () => {
@@ -224,6 +227,37 @@ describe('reliable FetchTransport', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     jest.setSystemTime(new Date('2026-02-01T00:00:01Z'));
     resolveResponse!(response(202, undefined, 'limited'));
+    await sending;
+
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('does not deliver a delayed custom-buffer limit signal into the next UTC month', async () => {
+    jest.setSystemTime(new Date('2026-01-31T23:59:59Z'));
+    const replayItem = {
+      ...item,
+      type: TransportItemType.EVENT,
+      payload: { name: 'faro.session_recording.event', timestamp: new Date(0).toISOString() },
+    };
+    const { transport } = createTransport();
+    const listener = jest.fn();
+    transport.addReplayLimitListener(listener);
+    let completeOuter: (() => void) | undefined;
+    const originalBuffer = transport.promiseBuffer;
+    transport.promiseBuffer = {
+      add: async (producer) => {
+        const result = await originalBuffer.add(producer);
+        await new Promise<void>((resolve) => (completeOuter = resolve));
+        return result;
+      },
+    };
+    fetchMock.mockResolvedValueOnce(response(202, undefined, 'limited'));
+
+    const sending = transport.send([replayItem]);
+    await jest.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    jest.setSystemTime(new Date('2026-02-01T00:00:01Z'));
+    completeOuter!();
     await sending;
 
     expect(listener).not.toHaveBeenCalled();
@@ -792,6 +826,40 @@ describe('reliable FetchTransport', () => {
 
       const stored = JSON.parse(mockStorage[STORAGE_KEY]!);
       expect(stored.sessionId).not.toBe('A');
+    });
+
+    it('marks a limited response pending before an invalid-session rotation can restart replay', async () => {
+      const { faro, transport } = setupFaroBackedTransport();
+      faro.api.setSession({ id: 'A', attributes: { isSampled: 'true' } });
+      VolatileSessionsManager.storeUserSession(storedSession('A'));
+      let replayRestarts = 0;
+      faro.metas.addListener(() => {
+        void Promise.resolve().then(() => {
+          if (!transport.isReplayLimitPending()) replayRestarts++;
+        });
+      });
+      fetchMock.mockResolvedValueOnce({
+        ...sessionInvalidResponse(),
+        headers: {
+          get: (name) => {
+            if (name === 'X-Faro-Session-Status') return 'invalid';
+            if (name === 'X-Faro-Replay-Status') return 'limited';
+            return undefined;
+          },
+        },
+      });
+      const replayItem = {
+        ...item,
+        type: TransportItemType.EVENT,
+        payload: { name: 'faro.session_recording.event', timestamp: new Date(0).toISOString() },
+        meta: { session: { id: 'A' } },
+      };
+
+      await transport.send([replayItem]);
+      await Promise.resolve();
+
+      expect(replayRestarts).toBe(0);
+      expect(transport.isReplayLimitPending()).toBe(false);
     });
 
     it('ignores an invalid response whose session has already rotated in memory and storage', async () => {

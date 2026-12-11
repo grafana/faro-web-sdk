@@ -135,6 +135,16 @@ export class ReplayRecordingStateStore {
     if (recordingId !== undefined) this.abandon(recordingId);
   }
 
+  abandonIfNotNewer(recordingId: string | undefined, limitedAt: number): void {
+    if (!recordingId) return;
+    const checkpoint = this.readCheckpoint(recordingId);
+    if (!checkpoint || checkpoint.updatedAt <= limitedAt) this.abandon(recordingId);
+  }
+
+  abandonCurrentIfOlderThan(limitedAt: number): void {
+    this.abandonIfNotNewer(this.readPointer(), limitedAt);
+  }
+
   checkpoint(state: ReplayRecordingState): boolean {
     return this.transition(state, 'active');
   }

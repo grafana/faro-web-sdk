@@ -287,7 +287,7 @@ describe('ReplayInstrumentation', () => {
       instrumentation = inst;
     });
 
-    it('rebinds response listeners and latch scope when transports change', () => {
+    it('rebinds response listeners and latch scope when transports change', async () => {
       const createReplayTransport = (scope: string) => {
         const listeners = new Set<() => void>();
         return {
@@ -317,8 +317,13 @@ describe('ReplayInstrumentation', () => {
       inst.initialize();
       firstTransport.signalLimit();
 
+      transports.transports = [firstTransport, secondTransport];
+      onChange!();
+      expect(mockPushEvent.mock.calls.filter(([name]) => name === 'faro.session_recording.limited')).toHaveLength(1);
+
       transports.transports = [secondTransport];
       onChange!();
+      await Promise.resolve();
       firstTransport.signalLimit();
       secondTransport.signalLimit();
 
