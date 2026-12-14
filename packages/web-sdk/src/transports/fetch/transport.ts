@@ -29,6 +29,10 @@ const WAIT_INTERVAL_STATUS_CODES = new Set([429, 503]);
 const BEACON_BODY_SIZE_LIMIT = 60000;
 const MAX_KEEPALIVE_REQUESTS = 9;
 const ACCEPTED = 202;
+const REPLAY_LIMIT_HEADER = 'X-Faro-Replay-Status';
+const REPLAY_LIMIT_VALUE = 'limited';
+const replayLimitMonth = (date: Date): string => `${date.getUTCFullYear()}-${date.getUTCMonth() + 1}`;
+const REPLAY_EVENT_NAME = 'faro.session_recording.event';
 
 let pendingKeepaliveBodySize = 0;
 let pendingKeepaliveRequests = 0;
@@ -54,10 +58,12 @@ export class FetchTransport extends BaseTransport {
   private readonly defaultBufferAdd: PromiseBuffer<Response | void>['add'];
   private readonly customPromiseBuffer: PromiseBuffer<Response | void>;
   private pendingCustomSends = 0;
+  private pendingReplayLimitSignals = 0;
   private readonly getNow: () => number;
   private readonly requestTimeoutMs: number;
   private readonly compressionEnabled: boolean;
   private readonly deliveryQueue: ReliableDeliveryQueue;
+  private readonly replayLimitStateListeners = new Set<(limited: boolean) => void>();
 
   constructor(private readonly options: FetchTransportOptions) {
     super();
@@ -131,18 +137,54 @@ export class FetchTransport extends BaseTransport {
   async send(items: TransportItem[]): Promise<void> {
     const buffer = this.promiseBuffer;
     if (buffer === this.defaultPromiseBuffer && buffer.add === this.defaultBufferAdd) {
-      await this.deliver(items);
+      const replayLimitedMonth = await this.deliver(items);
+      this.finishReplayLimitSignal(replayLimitedMonth);
       return;
     }
 
     this.pendingCustomSends++;
+    let customBufferSettled = false;
+    const replayLimitedMonths: string[] = [];
     try {
-      await buffer.add(() => this.deliver(items));
+      await buffer.add(async () => {
+        const month = await this.deliver(items);
+        if (month !== undefined) {
+          if (customBufferSettled) {
+            this.finishReplayLimitSignal(month);
+          } else {
+            replayLimitedMonths.push(month);
+          }
+        }
+      });
     } catch (error) {
       this.logError('Permanent delivery failure', { error, attempts: 0, elapsedTimeMs: 0 });
     } finally {
       this.pendingCustomSends--;
+      customBufferSettled = true;
+      replayLimitedMonths.forEach((month) => this.finishReplayLimitSignal(month));
     }
+  }
+
+  private finishReplayLimitSignal(month: string | undefined): void {
+    if (month === undefined) return;
+    this.notifyReplayLimitListeners(month === replayLimitMonth(new Date(this.getNow())));
+  }
+
+  private clearPendingReplayLimitSignal(): void {
+    if (this.pendingReplayLimitSignals > 0) this.pendingReplayLimitSignals--;
+  }
+
+  addReplayLimitStateListener(listener: (limited: boolean) => void): () => void {
+    this.replayLimitStateListeners.add(listener);
+    return () => this.replayLimitStateListeners.delete(listener);
+  }
+
+  getReplayLimitScope(): string {
+    return this.options.url;
+  }
+
+  isReplayLimitPending(): boolean {
+    return this.pendingReplayLimitSignals > 0;
   }
 
   private async runBufferedTask(
@@ -161,7 +203,7 @@ export class FetchTransport extends BaseTransport {
     }
   }
 
-  private async deliver(items: TransportItem[]): Promise<void> {
+  private async deliver(items: TransportItem[]): Promise<string | undefined> {
     const reservation = this.deliveryQueue.reserve();
     if (!reservation) {
       this.logError('Permanent delivery failure', {
@@ -169,14 +211,16 @@ export class FetchTransport extends BaseTransport {
         attempts: 0,
         elapsedTimeMs: 0,
       });
-      return;
+      return undefined;
     }
 
+    let replayLimitedMonth: string | undefined;
     try {
       const prepared = await this.prepareRequest(items);
       const outcome = await reservation.deliver((attemptsRemaining, unloading) =>
         this.performAttempt(prepared, attemptsRemaining, unloading)
       );
+      replayLimitedMonth = outcome.kind === 'success' ? outcome.replayLimitedMonth : undefined;
       if (outcome.kind === 'terminal') {
         this.logError(
           outcome.reason === 'retries-exhausted' ? 'Delivery retries exhausted' : 'Permanent delivery failure',
@@ -193,6 +237,7 @@ export class FetchTransport extends BaseTransport {
     } finally {
       reservation.release();
     }
+    return replayLimitedMonth;
   }
 
   override getIgnoreUrls(): Patterns {
@@ -205,12 +250,13 @@ export class FetchTransport extends BaseTransport {
 
   private async prepareRequest(
     items: TransportItem[]
-  ): Promise<{ requestInit: RequestInit; bodySize: number; sessionId: string | undefined }> {
+  ): Promise<{ requestInit: RequestInit; bodySize: number; sessionId: string | undefined; hasReplay: boolean }> {
     // Async headers and compression can outlive a session. Bind both the header
     // and its response handling to the payload, not the current session.
     const transportBody = getTransportBody(items);
     const sessionId = transportBody.meta.session?.id;
     const jsonBody = JSON.stringify(transportBody);
+    const hasReplay = transportBody.events?.some((event) => event.name === REPLAY_EVENT_NAME) ?? false;
 
     const { headers = {}, ...requestOptions } = this.options.requestOptions ?? {};
     const { keepalive: _keepalive, signal: _signal, ...requestOptionsWithoutManagedFields } = requestOptions;
@@ -232,6 +278,7 @@ export class FetchTransport extends BaseTransport {
     return {
       bodySize,
       sessionId,
+      hasReplay,
       requestInit: {
         method: 'POST',
         headers: {
@@ -250,7 +297,7 @@ export class FetchTransport extends BaseTransport {
   }
 
   private async performAttempt(
-    prepared: { requestInit: RequestInit; bodySize: number; sessionId: string | undefined },
+    prepared: { requestInit: RequestInit; bodySize: number; sessionId: string | undefined; hasReplay: boolean },
     attemptsRemaining: number,
     unloading: boolean
   ): Promise<AttemptOutcome> {
@@ -259,6 +306,7 @@ export class FetchTransport extends BaseTransport {
       return { kind: 'terminal', failure: { error: callerSignal.reason }, attemptsMade: 0 };
     }
 
+    let attemptMonth: string | undefined;
     let attemptsMade = 0;
     try {
       const response = await this.fetchWithKeepaliveFallback(
@@ -266,12 +314,19 @@ export class FetchTransport extends BaseTransport {
         prepared.bodySize,
         unloading ? true : this.options.requestOptions?.keepalive,
         attemptsRemaining,
-        () => attemptsMade++
+        () => {
+          attemptsMade++;
+          attemptMonth = replayLimitMonth(new Date(this.getNow()));
+        }
       );
-      this.handleResponse(response, prepared.sessionId);
+      const replayLimited = this.handleResponse(
+        response,
+        prepared.sessionId,
+        prepared.hasReplay && attemptMonth === replayLimitMonth(new Date(this.getNow()))
+      );
 
       if (response.status >= 200 && response.status < 300) {
-        return { kind: 'success', attemptsMade };
+        return { kind: 'success', attemptsMade, replayLimitedMonth: replayLimited ? attemptMonth : undefined };
       }
 
       const failure = { status: response.status };
@@ -399,11 +454,39 @@ export class FetchTransport extends BaseTransport {
     };
   }
 
-  private handleResponse(response: Response, requestSessionId: string | undefined): void {
+  private handleResponse(response: Response, requestSessionId: string | undefined, hasReplay: boolean): boolean {
+    const replayLimited =
+      hasReplay &&
+      response.status >= 200 &&
+      response.status < 300 &&
+      response.headers.get(REPLAY_LIMIT_HEADER)?.replace(/^[\t ]+|[\t ]+$/g, '') === REPLAY_LIMIT_VALUE;
+    if (replayLimited) this.pendingReplayLimitSignals++;
     if (response.status === ACCEPTED && response.headers.get('X-Faro-Session-Status') === 'invalid') {
-      this.extendFaroSession(this.config, this.logDebug.bind(this), requestSessionId);
+      try {
+        this.extendFaroSession(this.config, this.logDebug.bind(this), requestSessionId);
+      } catch (error) {
+        // Session callbacks are user code; a failure there must not turn an acknowledged
+        // request into a delivery failure or strand a pending replay-limit signal.
+        this.logWarn('Failed to update Faro session after an invalid-session response.', error);
+      }
     }
-    response.text().catch(noop);
+    try {
+      response.text().catch(noop);
+    } catch {
+      // Body draining is best-effort and must not turn any HTTP response into a retry.
+    }
+    return replayLimited;
+  }
+
+  private notifyReplayLimitListeners(limited = true): void {
+    this.clearPendingReplayLimitSignal();
+    this.replayLimitStateListeners.forEach((listener) => {
+      try {
+        listener(limited);
+      } catch (error) {
+        this.logWarn('Replay-limit listener failed after delivery.', error);
+      }
+    });
   }
 
   private isFetchNetworkError(error: unknown): boolean {

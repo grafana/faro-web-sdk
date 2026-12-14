@@ -49,6 +49,34 @@ describe('ReplayRecordingStateStore', () => {
   }
 
   describe('single tab', () => {
+    it('does not reuse a clean recording after its current latch abandons it', () => {
+      const tab = createMemoryStorage();
+      const shared = createMemoryStorage();
+      const firstStore = makeStore(tab, shared, 'doc-1', 'recording-a');
+      const state = firstStore.claim('session-a');
+      firstStore.seal(state);
+
+      const reloadedStore = makeStore(tab, shared, 'doc-2', 'recording-b');
+      reloadedStore.abandonCurrent();
+
+      expect(tab.getItem(pointerKey)).toBeNull();
+      expect(reloadedStore.claim('session-a').recordingId).toBe('recording-b');
+    });
+
+    it('abandons a checkpoint older than a persisted replay limit', () => {
+      const tab = createMemoryStorage();
+      const shared = createMemoryStorage();
+      const firstStore = makeStore(tab, shared, 'doc-1', 'recording-a', () => 1_000);
+      const state = firstStore.claim('session-a');
+      firstStore.seal(state);
+
+      const reloadedStore = makeStore(tab, shared, 'doc-2', 'recording-b', () => 2_000);
+      reloadedStore.abandonCurrentIfOlderThan(1_500);
+
+      expect(tab.getItem(pointerKey)).toBeNull();
+      expect(reloadedStore.claim('session-a').recordingId).toBe('recording-b');
+    });
+
     it('continues the recording the tab points at when its checkpoint is clean', () => {
       const tab = createMemoryStorage();
       const shared = createMemoryStorage();
