@@ -9,6 +9,8 @@ import {
 import type { BeforeSendHook, Config, Meta, MetaSession } from '@grafana/faro-core';
 import { getInternalMetas } from '@grafana/faro-core/internal';
 
+import type { TransportItem } from '../..';
+
 import { registerLegacySampling } from './legacySampling';
 import { type PendingSessionChanges, PrerenderSession } from './prerenderSession';
 import { type FaroUserSession, getSessionManagerByConfig } from './sessionManager';
@@ -190,15 +192,15 @@ export class SessionInstrumentation extends BaseInstrumentation {
         return null;
       }
 
-      const remainingAttributes = { ...attributes };
-      delete remainingAttributes['isSampled'];
-      const session = { ...item.meta.session! };
-      if (Object.keys(remainingAttributes).length) {
-        session.attributes = remainingAttributes;
-      } else {
-        delete session.attributes;
+      // Later hooks can mutate nested metadata without changing the SDK's live values.
+      const copy: TransportItem = JSON.parse(JSON.stringify(item));
+      const copiedAttributes = copy.meta.session?.attributes;
+      delete copiedAttributes?.['isSampled'];
+      if (Object.keys(copiedAttributes ?? {}).length === 0) {
+        delete copy.meta.session?.attributes;
       }
-      return { ...item, meta: { ...item.meta, session } };
+
+      return copy;
     };
     this.transports?.addBeforeSendHooks(this.beforeSendHook);
   }

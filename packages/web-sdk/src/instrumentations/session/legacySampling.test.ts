@@ -53,6 +53,38 @@ describe('legacy sampling bridge', () => {
     faro.instrumentations.remove(instrumentation);
   });
 
+  it('isolates nested metadata mutations by hooks registered after session instrumentation', () => {
+    const transport = new MockTransport();
+    const faro = initializeFaro(
+      mockConfig({ transports: [transport], sessionTracking: { enabled: true, samplingRate: 1 } })
+    );
+    const instrumentation = new SessionInstrumentation();
+    faro.instrumentations.add(instrumentation);
+    faro.transports.addBeforeSendHooks((item) => {
+      if ('name' in item.payload && item.payload.name === 'redact-app-name' && item.meta.app) {
+        item.meta.app.name = 'redacted';
+      }
+
+      return item;
+    });
+
+    try {
+      faro.api.pushEvent('redact-app-name');
+      faro.api.pushEvent('keep-app-name');
+
+      const first = transport.items.find((item) => 'name' in item.payload && item.payload.name === 'redact-app-name');
+      const second = transport.items.find((item) => 'name' in item.payload && item.payload.name === 'keep-app-name');
+
+      expect(first?.meta.app?.name).toBe('redacted');
+      expect(first?.meta.session?.attributes?.['isSampled']).toBeUndefined();
+      expect(faro.api.getSession()?.attributes?.['isSampled']).toBe('true');
+      expect(faro.metas.value.app?.name).toBe('test');
+      expect(second?.meta.app?.name).toBe('test');
+    } finally {
+      faro.instrumentations.remove(instrumentation);
+    }
+  });
+
   it('stores the initial verdict with the first session write', () => {
     const writes = jest.spyOn(Storage.prototype, 'setItem');
     try {
