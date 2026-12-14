@@ -129,6 +129,17 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     this.checkAndUpdateRecording(false);
   };
 
+  private readonly visibilityChangeListener = (): void => {
+    if (this.destroyed) {
+      return;
+    }
+    if (document.visibilityState === 'hidden') {
+      this.pauseRecordingInternal('hidden');
+    } else if (!this.isManuallyPaused) {
+      this.resumeRecordingInternal('visibility change');
+    }
+  };
+
   // A competing claim can arrive after that Document has already sealed its checkpoint.
   // Revoke this identity before restarting, rather than adopting its now-clean counters.
   private readonly storageListener = (event: StorageEvent): void => {
@@ -200,6 +211,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     window.addEventListener('pagehide', this.pageHideListener, { capture: true });
     window.addEventListener('pageshow', this.pageShowListener, { capture: true });
     window.addEventListener('storage', this.storageListener);
+    document.addEventListener('visibilitychange', this.visibilityChangeListener);
 
     this.checkAndUpdateRecording(deferStart);
   }
@@ -641,7 +653,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     this.pauseRecordingInternal('manual control');
   }
 
-  private pauseRecordingInternal(reason: 'inactivity' | 'manual control'): void {
+  private pauseRecordingInternal(reason: 'inactivity' | 'hidden' | 'manual control'): void {
     if (!this.isRecording || this.isPaused) {
       return;
     }
@@ -684,7 +696,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     }
   }
 
-  private resumeRecordingInternal(reason: 'user interaction' | 'manual control'): boolean {
+  private resumeRecordingInternal(reason: 'user interaction' | 'visibility change' | 'manual control'): boolean {
     if (!this.isPaused) {
       return false;
     }
@@ -736,6 +748,9 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     }
 
     this.boundOnUserInteraction = () => {
+      if (document.visibilityState === 'hidden') {
+        return;
+      }
       if (this.isPaused) {
         if (!this.isManuallyPaused) {
           this.resumeRecordingInternal('user interaction');
@@ -865,6 +880,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     window.removeEventListener('pagehide', this.pageHideListener, { capture: true });
     window.removeEventListener('pageshow', this.pageShowListener, { capture: true });
     window.removeEventListener('storage', this.storageListener);
+    document.removeEventListener('visibilitychange', this.visibilityChangeListener);
     this.stopRecording();
     const state = this.recordingState;
     if (state) {
