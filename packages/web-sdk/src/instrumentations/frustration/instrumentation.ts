@@ -4,6 +4,7 @@ import type { Subscription } from '@grafana/faro-core';
 import { monitorDomMutations } from '../_internal/monitors/domMutationMonitor';
 import { monitorHttpRequests } from '../_internal/monitors/httpRequestMonitor';
 import { monitorPerformanceEntries } from '../_internal/monitors/performanceEntriesMonitor';
+import { monitorUrlChanges } from '../_internal/monitors/urlChangeMonitor';
 import { userActionDataAttribute } from '../userActions/const';
 import { isRequestEndMessage, normalizeDataAttributeName } from '../userActions/util';
 
@@ -112,7 +113,7 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
     );
 
     this.responseSub = new Observable()
-      .merge(monitorDomMutations(), monitorHttpRequests(), monitorPerformanceEntries())
+      .merge(monitorDomMutations(), monitorHttpRequests(), monitorPerformanceEntries(), monitorUrlChanges())
       .filter((msg) => !isRequestEndMessage(msg))
       .subscribe(this.onPageResponse);
 
