@@ -176,6 +176,137 @@ describe('FrustrationInstrumentation', () => {
     expect(events()).toEqual([]);
   });
 
+  it('does not report successful repeated disclosure toggles as frustration', () => {
+    setup();
+    button.setAttribute('aria-expanded', 'false');
+    button.innerHTML = '<span>Details</span>';
+    button.addEventListener('click', () => {
+      button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+      domMutation();
+    });
+
+    for (let i = 0; i < 3; i++) {
+      click(button.querySelector('span')!);
+      jest.advanceTimersByTime(250);
+    }
+    jest.advanceTimersByTime(2000);
+
+    expect(events()).toEqual([]);
+  });
+
+  it.each(['stops responding', 'throws an error', 'changes too late', 'changes another attribute'])(
+    'reports rage when a disclosure %s',
+    (scenario) => {
+      setup();
+      button.setAttribute('aria-expanded', 'false');
+      let count = 0;
+      button.addEventListener('click', () => {
+        count++;
+        const toggle = () =>
+          button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+        if (scenario === 'changes another attribute') {
+          button.setAttribute('aria-label', String(count));
+        } else if (scenario === 'changes too late') {
+          window.setTimeout(toggle, 150);
+        } else if (scenario !== 'stops responding' || count < 3) {
+          toggle();
+        }
+        if (scenario === 'throws an error' && count === 3) {
+          window.dispatchEvent(new ErrorEvent('error', { message: 'synthetic error' }));
+        }
+        domMutation();
+      });
+      for (let i = 0; i < 3; i++) {
+        click();
+        jest.advanceTimersByTime(250);
+      }
+      jest.advanceTimersByTime(2000);
+      expect(events().map(({ name }) => name)).toEqual(['faro.frustration.rage_click']);
+    }
+  );
+
+  it.each([false, true])('handles observer callbacks with multiple transitions: %s', async (multiple) => {
+    setup();
+    button.setAttribute('aria-expanded', 'false');
+    for (let i = 0; i < 3; i++) {
+      click();
+      button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+      await Promise.resolve();
+      if (multiple) {
+        button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+        await Promise.resolve();
+      }
+      jest.advanceTimersByTime(250);
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events().map(({ name }) => name)).toEqual(multiple ? ['faro.frustration.rage_click'] : []);
+  });
+
+  it('reports rage when a disclosure resets between clicks', () => {
+    setup();
+    button.setAttribute('aria-expanded', 'false');
+    button.addEventListener('click', () => {
+      button.setAttribute('aria-expanded', 'true');
+      window.setTimeout(() => button.setAttribute('aria-expanded', 'false'), 130);
+    });
+    for (let i = 0; i < 3; i++) {
+      click();
+      jest.advanceTimersByTime(190);
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events().map(({ name }) => name)).toEqual(['faro.frustration.rage_click']);
+  });
+
+  it('does not credit changes observed after a blocked response window', () => {
+    setup();
+    let now = 0;
+    jest.spyOn(performance, 'now').mockImplementation(() => now);
+    button.setAttribute('aria-expanded', 'false');
+    button.addEventListener('click', () => {
+      now += 140;
+      button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+    });
+    for (let i = 0; i < 3; i++) {
+      click();
+      jest.advanceTimersByTime(250);
+      now += 110;
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events().map(({ name }) => name)).toEqual(['faro.frustration.rage_click']);
+  });
+
+  it('does not credit a disclosure change after the next click', () => {
+    setup({ frustrationInstrumentation: { responseWindowMs: 300 } });
+    button.setAttribute('aria-expanded', 'false');
+    button.addEventListener('click', () => {
+      window.setTimeout(() => {
+        button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+      }, 180);
+    });
+    for (let i = 0; i < 3; i++) {
+      click();
+      jest.advanceTimersByTime(120);
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events().map(({ name }) => name)).toEqual(['faro.frustration.rage_click']);
+  });
+
+  it('accepts asynchronous disclosure toggles within a configured response window over a long burst', () => {
+    setup({ frustrationInstrumentation: { responseWindowMs: 300 } });
+    button.setAttribute('aria-expanded', 'false');
+    button.addEventListener('click', () => {
+      window.setTimeout(() => {
+        button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+      }, 150);
+    });
+    for (let i = 0; i < 5; i++) {
+      click();
+      jest.advanceTimersByTime(250);
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events()).toEqual([]);
+  });
+
   it('reports a burst of clicks as a single rage click', () => {
     setup();
 

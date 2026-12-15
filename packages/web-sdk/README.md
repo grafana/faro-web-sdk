@@ -40,6 +40,12 @@ initializeFaro({
 });
 ```
 
+Repeated clicks are not classified as rage when every click changes the same control's `aria-expanded` between
+`true` and `false` within the response window. This includes clicks on nested elements. Only changes after click
+capture and before the next click or response deadline are observed; earlier, late, or multiple changes are ambiguous
+and do not qualify. Updates delivered to the observer after the deadline are also excluded, even if the change
+occurred earlier. Errors still count as frustration.
+
 ## Metas
 
 - browser - captures browser metadata: name, version, etc

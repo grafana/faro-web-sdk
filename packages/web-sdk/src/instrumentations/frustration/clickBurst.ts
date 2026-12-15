@@ -22,6 +22,9 @@ export type TrackedClick = {
   timestamp: number;
   gotResponse: boolean;
   threwError: boolean;
+  expandedControlId?: number;
+  expandedChanged?: boolean;
+  expandedInitial?: boolean;
   changedSelection: boolean;
   // The user scrolled since the previous click of the burst, or right after this click
   scrolled: boolean;
@@ -117,7 +120,18 @@ export function detectFrustrationSignals(
 }
 
 export function isRageBurst(burst: TrackedClick[], thresholds: FrustrationThresholds): boolean {
-  if (burst.some((click) => click.changedSelection || click.scrolled)) {
+  const controlId = burst[0]?.expandedControlId;
+  if (
+    burst.some((click) => click.changedSelection || click.scrolled) ||
+    (controlId !== undefined &&
+      burst.every(
+        (click, index) =>
+          click.expandedControlId === controlId &&
+          click.expandedChanged &&
+          !click.threwError &&
+          (index === 0 || click.expandedInitial !== burst[index - 1]?.expandedInitial)
+      ))
+  ) {
     return false;
   }
 
