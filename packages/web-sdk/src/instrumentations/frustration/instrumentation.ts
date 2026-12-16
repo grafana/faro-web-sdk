@@ -64,7 +64,7 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
       scrolled: false,
     };
     this.pointerDown = undefined;
-    this.observeExpandedChange(target, click);
+    this.observeExpandedChange(event, target, click);
 
     const previous = this.burst[this.burst.length - 1];
     if (previous && !belongsToBurst(previous, click, this.thresholds)) {
@@ -150,8 +150,12 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
 
   // Observe only the nearest disclosure control, and only until the next click or response deadline.
   // Changes before click capture, multiple transitions, and changes after the deadline are ambiguous.
-  private observeExpandedChange(target: Element, click: TrackedClick): void {
-    const control = target.closest('[aria-expanded]');
+  private observeExpandedChange(event: Event, target: Element, click: TrackedClick): void {
+    const control =
+      event
+        .composedPath?.()
+        .find((node): node is Element => node instanceof Element && node.hasAttribute('aria-expanded')) ??
+      target.closest('[aria-expanded]');
     const initial = control?.getAttribute('aria-expanded');
     if (!control || (initial !== 'true' && initial !== 'false')) {
       return;
@@ -165,19 +169,28 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
     click.expandedControlId = id;
     click.expandedInitial = initial === 'true';
     let changes = 0;
+    let valid = true;
     const process = (records: MutationRecord[]) => {
       if (records.length === 0) {
         return;
       }
-      changes += records.length;
-      const current = control.getAttribute('aria-expanded');
-      click.expandedChanged =
-        changes === 1 &&
-        monoNow() - click.time <= this.thresholds.responseWindowMs &&
-        current === (initial === 'true' ? 'false' : 'true');
+      if (monoNow() - click.time > this.thresholds.responseWindowMs) {
+        valid = false;
+      }
+      const values = [...records.map((record) => record.oldValue), control.getAttribute('aria-expanded')];
+      for (let i = 0; i < records.length; i++) {
+        const before = values[i];
+        const after = values[i + 1];
+        if ((before !== 'true' && before !== 'false') || (after !== 'true' && after !== 'false')) {
+          valid = false;
+        } else if (before !== after) {
+          changes++;
+        }
+      }
+      click.expandedChanged = valid && changes === 1 && values[values.length - 1] !== initial;
     };
     const observer = new MutationObserver(process);
-    observer.observe(control, { attributes: true, attributeFilter: ['aria-expanded'] });
+    observer.observe(control, { attributes: true, attributeFilter: ['aria-expanded'], attributeOldValue: true });
     const stop = () => {
       process(observer.takeRecords());
       if (click.expandedChanged) {

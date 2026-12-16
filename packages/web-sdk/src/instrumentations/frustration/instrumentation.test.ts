@@ -242,6 +242,45 @@ describe('FrustrationInstrumentation', () => {
     expect(events().map(({ name }) => name)).toEqual(multiple ? ['faro.frustration.rage_click'] : []);
   });
 
+  it.each([false, true])('distinguishes redundant writes from real transitions: %s', async (multiple) => {
+    setup();
+    button.setAttribute('aria-expanded', 'false');
+    button.addEventListener('click', () => {
+      const next = String(button.getAttribute('aria-expanded') === 'false');
+      button.setAttribute('aria-expanded', next);
+      if (multiple) {
+        button.setAttribute('aria-expanded', String(next === 'false'));
+      }
+      button.setAttribute('aria-expanded', next);
+    });
+    for (let i = 0; i < 3; i++) {
+      click();
+      await Promise.resolve();
+      jest.advanceTimersByTime(250);
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events().map(({ name }) => name)).toEqual(multiple ? ['faro.frustration.rage_click'] : []);
+  });
+
+  it('observes a disclosure on the host of a clicked shadow element', async () => {
+    setup();
+    const host = document.createElement('div');
+    host.setAttribute('aria-expanded', 'false');
+    const inner = document.createElement('span');
+    host.attachShadow({ mode: 'open' }).appendChild(inner);
+    document.body.appendChild(host);
+    host.addEventListener('click', () => {
+      host.setAttribute('aria-expanded', String(host.getAttribute('aria-expanded') === 'false'));
+    });
+    for (let i = 0; i < 3; i++) {
+      inner.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+      await Promise.resolve();
+      jest.advanceTimersByTime(250);
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events()).toEqual([]);
+  });
+
   it('reports rage when a disclosure resets between clicks', () => {
     setup();
     button.setAttribute('aria-expanded', 'false');

@@ -120,18 +120,7 @@ export function detectFrustrationSignals(
 }
 
 export function isRageBurst(burst: TrackedClick[], thresholds: FrustrationThresholds): boolean {
-  const controlId = burst[0]?.expandedControlId;
-  if (
-    burst.some((click) => click.changedSelection || click.scrolled) ||
-    (controlId !== undefined &&
-      burst.every(
-        (click, index) =>
-          click.expandedControlId === controlId &&
-          click.expandedChanged &&
-          !click.threwError &&
-          (index === 0 || click.expandedInitial !== burst[index - 1]?.expandedInitial)
-      ))
-  ) {
+  if (burst.some((click) => click.changedSelection || click.scrolled) || isResponsiveDisclosureBurst(burst)) {
     return false;
   }
 
@@ -139,6 +128,20 @@ export function isRageBurst(burst: TrackedClick[], thresholds: FrustrationThresh
     const windowStart = burst[index - (thresholds.rageClickThreshold - 1)];
     return windowStart !== undefined && click.time - windowStart.time <= thresholds.burstMaxGapMs;
   });
+}
+
+function isResponsiveDisclosureBurst(burst: TrackedClick[]): boolean {
+  const controlId = burst[0]?.expandedControlId;
+  return (
+    controlId !== undefined &&
+    burst.every(
+      (click, index) =>
+        click.expandedControlId === controlId &&
+        click.expandedChanged &&
+        !click.threwError &&
+        (index === 0 || click.expandedInitial !== burst[index - 1]?.expandedInitial)
+    )
+  );
 }
 
 export function isUnresponsive(click: TrackedClick): boolean {
