@@ -85,6 +85,7 @@ These classes work without configuration and remain active alongside custom sele
 | `password`       | `boolean` | Password inputs       |
 | `text`           | `boolean` | Text inputs           |
 | `email`          | `boolean` | Email inputs          |
+| `hidden`         | `boolean` | Hidden inputs         |
 | `tel`            | `boolean` | Telephone inputs      |
 | `number`         | `boolean` | Number inputs         |
 | `search`         | `boolean` | Search inputs         |
@@ -98,6 +99,9 @@ These classes work without configuration and remain active alongside custom sele
 | `range`          | `boolean` | Range inputs          |
 | `textarea`       | `boolean` | Textarea elements     |
 | `select`         | `boolean` | Select dropdowns      |
+
+With the default `maskAllInputs: true`, hidden inputs are masked automatically. `hidden` is only needed when you set
+`maskAllInputs: false`. Both require the pinned `@grafana/rrweb` 2.0.0-grafana.3 or later.
 
 ### Recording Options
 

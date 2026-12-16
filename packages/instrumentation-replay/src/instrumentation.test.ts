@@ -319,6 +319,29 @@ describe('ReplayInstrumentation', () => {
       );
     });
 
+    it('should pass maskInputOptions with hidden through to rrweb record', () => {
+      instrumentation = new ReplayInstrumentation({
+        maskAllInputs: false,
+        maskInputOptions: { hidden: true },
+      });
+
+      mockGetSession.mockReturnValue({
+        id: 'test-session',
+        attributes: { isSampled: 'true' },
+      });
+      instrumentation['api'] = { getSession: mockGetSession, pushEvent: mockPushEvent } as any;
+      instrumentation['metas'] = { addListener: mockAddListener, capture: mockCapture } as any;
+
+      instrumentation.initialize();
+
+      expect(mockRecord).toHaveBeenCalledWith(
+        expect.objectContaining({
+          maskAllInputs: false,
+          maskInputOptions: { hidden: true },
+        })
+      );
+    });
+
     it('should push a faro.session_recording.started event when recording begins', () => {
       instrumentation = new ReplayInstrumentation();
 

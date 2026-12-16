@@ -9,7 +9,8 @@ export interface ReplayInstrumentationOptions {
 
   /**
    * Per-input-type masking configuration (e.g. text, email, tel, textarea, select).
-   * Only applied when `maskAllInputs` is false.
+   * Set `hidden: true` to mask `<input type="hidden">` values.
+   * Only applied when `maskAllInputs` is false; with `maskAllInputs: true`, hidden inputs are already masked.
    * @default { password: true }
    */
   maskInputOptions?: MaskInputOptions;
@@ -134,6 +135,7 @@ export type MaskInputOptions = Partial<{
   date: boolean;
   'datetime-local': boolean;
   email: boolean;
+  hidden: boolean;
   month: boolean;
   number: boolean;
   range: boolean;
