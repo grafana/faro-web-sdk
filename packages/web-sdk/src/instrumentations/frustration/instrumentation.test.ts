@@ -3,6 +3,7 @@ import type { EventEvent, TransportItem } from '@grafana/faro-core';
 import { mockConfig, MockTransport } from '@grafana/faro-core/src/testUtils';
 
 import { MESSAGE_TYPE_DOM_MUTATION, MESSAGE_TYPE_HTTP_REQUEST_END } from '../_internal/monitors/const';
+import { __resetUrlChangeMonitorForTests } from '../_internal/monitors/urlChangeMonitor';
 
 import { FrustrationInstrumentation } from './instrumentation';
 
@@ -61,6 +62,8 @@ describe('FrustrationInstrumentation', () => {
 
   afterEach(() => {
     instrumentation?.destroy();
+    __resetUrlChangeMonitorForTests();
+    window.history.replaceState({}, '', '/');
     jest.clearAllTimers();
     jest.restoreAllMocks();
     document.body.innerHTML = '';
@@ -74,6 +77,38 @@ describe('FrustrationInstrumentation', () => {
     jest.advanceTimersByTime(2000);
 
     expect(events()).toEqual([]);
+  });
+
+  it('counts a URL change within the response window as a response', () => {
+    setup();
+
+    click();
+    jest.advanceTimersByTime(50);
+    window.history.pushState({}, '', '/destination');
+    jest.advanceTimersByTime(2000);
+
+    expect(events()).toEqual([]);
+  });
+
+  it('does not count a late URL change as a response', () => {
+    setup();
+
+    click();
+    jest.advanceTimersByTime(150);
+    window.history.pushState({}, '', '/destination');
+    jest.advanceTimersByTime(2000);
+
+    expect(events().map(({ name }) => name)).toEqual(['faro.frustration.dead_click']);
+  });
+
+  it('does not count a history update that leaves the URL unchanged as a response', () => {
+    setup();
+
+    click();
+    window.history.pushState({}, '', window.location.href);
+    jest.advanceTimersByTime(2000);
+
+    expect(events().map(({ name }) => name)).toEqual(['faro.frustration.dead_click']);
   });
 
   it('reports a click without page activity as a dead click', () => {
