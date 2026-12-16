@@ -9,8 +9,7 @@ export interface ReplayInstrumentationOptions {
 
   /**
    * Per-input-type masking configuration (e.g. text, email, tel, textarea, select).
-   * Set `hidden: true` to mask `<input type="hidden">` values.
-   * Only applied when `maskAllInputs` is false; with `maskAllInputs: true`, hidden inputs are already masked.
+   * Only applied when `maskAllInputs` is false.
    * @default { password: true }
    */
   maskInputOptions?: MaskInputOptions;
