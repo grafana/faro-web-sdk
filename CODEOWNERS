@@ -8,3 +8,13 @@
 
 # Either team can approve changelog entries.
 /CHANGELOG.md @grafana/frontend-o11y @grafana/session-replay
+
+# Release PRs (release-please) bump versions across the repo. Either team can approve
+# these files so a release isn't blocked on a single team.
+/.release-please-manifest.json @grafana/frontend-o11y @grafana/session-replay
+/lerna.json @grafana/frontend-o11y @grafana/session-replay
+/package.json @grafana/frontend-o11y @grafana/session-replay
+/yarn.lock @grafana/frontend-o11y @grafana/session-replay
+/packages/*/package.json @grafana/frontend-o11y @grafana/session-replay
+/experimental/*/package.json @grafana/frontend-o11y @grafana/session-replay
+/e2e/smoke/package.json @grafana/frontend-o11y @grafana/session-replay
