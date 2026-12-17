@@ -6,6 +6,13 @@ import type { SpanProcessor } from '@opentelemetry/sdk-trace-web';
 
 import type { API, Patterns } from '@grafana/faro-web-sdk';
 
+export type UrlMatcherTarget = 'full-url' | 'pathname';
+
+export interface UrlMatcher {
+  pattern: string | RegExp;
+  target: UrlMatcherTarget;
+}
+
 // type got remove by with experimental/v0.52.0 and is replaced by the following type:
 // See: https://github.com/open-telemetry/opentelemetry-js/releases/tag/experimental%2Fv0.52.0
 export type InstrumentationOption = Instrumentation | Instrumentation[];
@@ -14,7 +21,23 @@ export interface FaroTraceExporterConfig {
   api: API;
 }
 
+export interface TracingRoutingOptions {
+  /** Selects shared page-level routing when true, or legacy behavior when false. */
+  enabled: boolean;
+  /** Marks this app as the preferred destination for spans that no app uniquely claims, including manual spans. */
+  fallbackForUnmatchedSpans?: boolean;
+  apiUrlMatchers?: UrlMatcher[];
+  pageRouteMatchers?: UrlMatcher[];
+  drainTimeoutMs?: number;
+}
+
 export interface TracingInstrumentationOptions {
+  /**
+   * Routing is opt-in. The first tracing-enabled instance selects the page mode; later instances
+   * inherit it when this section is omitted.
+   */
+  routing?: TracingRoutingOptions;
+
   resourceAttributes?: Attributes;
   propagator?: TextMapPropagator;
   contextManager?: ContextManager;
