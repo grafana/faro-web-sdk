@@ -27,16 +27,14 @@
 
 ## [2.18.0](https://github.com/grafana/faro-web-sdk/compare/v2.17.0...v2.18.0) (2026-12-17)
 
-
 ### Features
 
-* **web-tracing:** rule based tracing attribution for micro frontends ([#2386](https://github.com/grafana/faro-web-sdk/issues/2386)) ([8adc3b0](https://github.com/grafana/faro-web-sdk/commit/8adc3b0e11ef5c804b062ee1b5a385cf4b5f9b51))
-
+- **web-tracing:** rule based tracing attribution for micro frontends ([#2386](https://github.com/grafana/faro-web-sdk/issues/2386)) ([8adc3b0](https://github.com/grafana/faro-web-sdk/commit/8adc3b0e11ef5c804b062ee1b5a385cf4b5f9b51))
 
 ### Bug Fixes
 
-* **security/critical/e2e/smoke:** update dependency vite to v8.3.7 [security] ([#2428](https://github.com/grafana/faro-web-sdk/issues/2428)) ([a371d0a](https://github.com/grafana/faro-web-sdk/commit/a371d0a3daa6704a9395e830e1a8aebb4ea50a23))
-* **security/medium/packages/react:** update dependency semver to v7.8.6 [security] ([#2425](https://github.com/grafana/faro-web-sdk/issues/2425)) ([69729d8](https://github.com/grafana/faro-web-sdk/commit/69729d81ed500a0c0a115a0cdeab9c7819116da1))
+- **security/critical/e2e/smoke:** update dependency vite to v8.3.7 [security] ([#2428](https://github.com/grafana/faro-web-sdk/issues/2428)) ([a371d0a](https://github.com/grafana/faro-web-sdk/commit/a371d0a3daa6704a9395e830e1a8aebb4ea50a23))
+- **security/medium/packages/react:** update dependency semver to v7.8.6 [security] ([#2425](https://github.com/grafana/faro-web-sdk/issues/2425)) ([69729d8](https://github.com/grafana/faro-web-sdk/commit/69729d81ed500a0c0a115a0cdeab9c7819116da1))
 
 ## [2.17.0](https://github.com/grafana/faro-web-sdk/compare/v2.16.1...v2.17.0) (2026-12-17)
 
