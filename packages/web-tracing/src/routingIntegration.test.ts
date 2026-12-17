@@ -789,4 +789,79 @@ describe('routing network integration', () => {
       jest.runOnlyPendingTimers();
     }
   });
+
+  it('reactivates dormant fetch and XHR capture without duplicate spans and keeps suppression gates intact', async () => {
+    jest.useFakeTimers();
+    const appA = api();
+    const appB = api();
+    const fetchUrl = 'https://api.example.test/b/orders';
+    const xhrUrl = 'https://api.example.test/b/items';
+    const ignoredUrl = 'https://api.example.test/b/ignored';
+    const nativeFetch = jest.fn((input: RequestInfo | URL) =>
+      Promise.resolve({ status: 200, url: String(input) } as Response)
+    );
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      writable: true,
+      value: nativeFetch,
+    });
+    const nativeSend = jest.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(() => {});
+    const first = setupApp('app-a', '/a', appA, [], 0, 'https://api.example.test/a');
+    const second = setupApp('app-b', '/b', appB, [ignoredUrl], 0, 'https://api.example.test/b');
+    window.history.pushState({}, '', '/b');
+
+    try {
+      first.initialize();
+      first.destroy();
+      jest.runOnlyPendingTimers();
+
+      expect(getTracingRegistry()?.registrations).toHaveLength(0);
+
+      second.initialize();
+
+      const xhrInstrumentation = getTracingRegistry()!.captureInstrumentations![1] as unknown as {
+        _xhrMem: WeakMap<XMLHttpRequest, unknown>;
+      };
+
+      await fetch(fetchUrl);
+      await fetch(ignoredUrl);
+
+      const routedXhr = new XMLHttpRequest();
+      routedXhr.open('GET', xhrUrl);
+      routedXhr.send();
+      routedXhr.dispatchEvent(new Event('load'));
+
+      const suppressedXhr = new XMLHttpRequest();
+      suppressedXhr.open('GET', ignoredUrl);
+      suppressedXhr.send();
+      expect(xhrInstrumentation._xhrMem.get(suppressedXhr)).toBeUndefined();
+
+      await jest.advanceTimersByTimeAsync(300);
+      const providerB = getTracingRegistry()!.registrations[0]!.provider as WebTracerProvider;
+      await providerB.forceFlush();
+
+      const readSpans = (faro: API) =>
+        (faro.pushTraces as jest.Mock).mock.calls.flatMap(([batch]) =>
+          batch.resourceSpans.flatMap(
+            (resourceSpan: { scopeSpans: Array<{ spans: Array<Record<string, unknown>> }> }) =>
+              resourceSpan.scopeSpans.flatMap((scopeSpan: { spans: Array<Record<string, unknown>> }) => scopeSpan.spans)
+          )
+        ) as Array<{ name: string; attributes: Array<{ key: string; value: { stringValue?: string } }> }>;
+      const urls = readSpans(appB).map(
+        (span) => span.attributes.find(({ key }) => key === 'url.full' || key === 'http.url')?.value.stringValue
+      );
+
+      expect(urls.filter((url) => url === fetchUrl)).toHaveLength(1);
+      expect(urls.filter((url) => url === xhrUrl)).toHaveLength(1);
+      expect(urls).not.toContain(ignoredUrl);
+    } finally {
+      first.destroy();
+      second.destroy();
+      const xhrInstrumentation = getTracingRegistry()?.captureInstrumentations?.[1] as
+        { disable: () => void } | undefined;
+      xhrInstrumentation?.disable();
+      nativeSend.mockRestore();
+      jest.runOnlyPendingTimers();
+    }
+  });
 });

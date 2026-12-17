@@ -567,4 +567,61 @@ describe('TracingInstrumentation single-owner behavior', () => {
       'An external global OpenTelemetry tracer provider is already registered. Faro will not register a provider or instrument fetch/XHR.'
     );
   });
+
+  it('removes the registration and transport listener if provider registration fails', () => {
+    const unsubscribe = jest.fn();
+    const { instrumentation, api, internalLogger } = setupInstrumentation('app-a', { routing: { enabled: true } });
+    Object.assign(instrumentation, {
+      transports: {
+        transports: [],
+        isPaused: () => false,
+        onChange: jest.fn(() => unsubscribe),
+      } as unknown as Transports,
+    });
+    const setGlobalSpy = jest.spyOn(trace, 'setGlobalTracerProvider').mockReturnValueOnce(false);
+
+    try {
+      instrumentation.initialize();
+
+      expect(getTracingRegistry()?.registrations).toHaveLength(0);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      expect(api.initOTEL).toHaveBeenCalledTimes(1);
+      expect((internalLogger.warn as jest.Mock).mock.calls[0]?.join(' ')).toContain(
+        'Faro tracing could not register the shared routing provider'
+      );
+      expect(() => instrumentation.destroy()).not.toThrow();
+    } finally {
+      setGlobalSpy.mockRestore();
+    }
+  });
+
+  it('removes the registration and transport listener if claiming tracing ownership fails', () => {
+    const unsubscribe = jest.fn();
+    const { instrumentation, api, internalLogger } = setupInstrumentation('app-a', { routing: { enabled: true } });
+    Object.assign(instrumentation, {
+      transports: {
+        transports: [],
+        isPaused: () => false,
+        onChange: jest.fn(() => unsubscribe),
+      } as unknown as Transports,
+    });
+    const setGlobalSpy = jest.spyOn(trace, 'setGlobalTracerProvider').mockImplementationOnce(() => {
+      claimTracingOwner('racing-owner');
+      return true;
+    });
+
+    try {
+      instrumentation.initialize();
+
+      expect(getTracingRegistry()?.registrations).toHaveLength(0);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      expect(api.initOTEL).toHaveBeenCalledTimes(1);
+      expect((internalLogger.warn as jest.Mock).mock.calls[0]?.join(' ')).toContain(
+        'Faro tracing could not claim page ownership after registering the routing provider.'
+      );
+      expect(() => instrumentation.destroy()).not.toThrow();
+    } finally {
+      setGlobalSpy.mockRestore();
+    }
+  });
 });

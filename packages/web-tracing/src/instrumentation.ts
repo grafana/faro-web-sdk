@@ -434,9 +434,20 @@ export class TracingInstrumentation extends BaseInstrumentation {
     this.registrationId = registration.registrationId;
     registrationId = registration.registrationId;
 
+    const rollbackRegistration = (): void => {
+      removeTracingRegistration(registration.registrationId);
+      this.registrationId = undefined;
+      this.routingProvider = undefined;
+      this.tracingLifecycle = undefined;
+      this.unsubscribeTransportChanges?.();
+      this.unsubscribeTransportChanges = undefined;
+      void provider.shutdown().catch(() => {});
+    };
+
     const registry = getTracingRegistry();
     if (!registry) {
       this.logWarn('Faro tracing lost the shared routing registry during initialization.');
+      rollbackRegistration();
       this.api.initOTEL(trace, context);
       return;
     }
@@ -521,15 +532,14 @@ export class TracingInstrumentation extends BaseInstrumentation {
       );
 
       if (!this.registerRoutingProvider(routingProvider, options)) {
-        this.logWarn('Faro tracing could not register the shared routing provider because another provider was registered first.');
-        removeTracingRegistration(registration.registrationId);
+        rollbackRegistration();
         this.api.initOTEL(trace, context);
         return;
       }
 
       if (!claimTracingOwner(this.config.app.name)) {
         this.logWarn('Faro tracing could not claim page ownership after registering the routing provider.');
-        removeTracingRegistration(registration.registrationId);
+        rollbackRegistration();
         this.api.initOTEL(trace, context);
         return;
       }
