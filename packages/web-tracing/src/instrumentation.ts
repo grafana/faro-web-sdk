@@ -521,12 +521,15 @@ export class TracingInstrumentation extends BaseInstrumentation {
       );
 
       if (!this.registerRoutingProvider(routingProvider, options)) {
+        this.logWarn('Faro tracing could not register the shared routing provider because another provider was registered first.');
+        removeTracingRegistration(registration.registrationId);
         this.api.initOTEL(trace, context);
         return;
       }
 
       if (!claimTracingOwner(this.config.app.name)) {
         this.logWarn('Faro tracing could not claim page ownership after registering the routing provider.');
+        removeTracingRegistration(registration.registrationId);
         this.api.initOTEL(trace, context);
         return;
       }
