@@ -23,6 +23,8 @@
 - **web-sdk:** prevent duplicate sessions when Chrome activates a prerendered page
 - **core:** send telemetry that other listeners queue while the page is being hidden, such as spans that tracing
   exports when the page unloads
+- **core:** treat `null` as `null` instead of an object in `isNull` and `isObject`, so `console.error('user is', null)`
+  is no longer reported as `user is {}` when `serializeErrors` is enabled
 
 ## [2.16.1](https://github.com/grafana/faro-web-sdk/compare/v2.16.0...v2.16.1) (2026-12-09)
 

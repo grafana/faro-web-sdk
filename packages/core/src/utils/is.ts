@@ -18,7 +18,7 @@ export function isInstanceOf<T extends Function = any>(value: unknown, reference
 
 export const isUndefined = ((value) => isTypeof(value, 'undefined')) as IsFnHelper<undefined>;
 
-export const isNull = ((value) => isTypeof(value, 'null')) as IsFnHelper<null>;
+export const isNull = ((value) => value === null) as IsFnHelper<null>;
 
 export const isString = ((value) => isTypeof(value, 'string')) as IsFnHelper<string>;
 
