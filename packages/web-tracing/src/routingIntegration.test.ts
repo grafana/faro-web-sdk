@@ -1,12 +1,13 @@
-import { context, trace } from '@opentelemetry/api';
+import { context, propagation, trace } from '@opentelemetry/api';
 import type { FetchInstrumentation as FetchInstrumentationType } from '@opentelemetry/instrumentation-fetch';
 import type { WebTracerProvider } from '@opentelemetry/sdk-trace-web';
 
 import type { API, Config, InternalLogger, Metas, Transports } from '@grafana/faro-web-sdk';
 
 import type { TracingInstrumentation as TracingInstrumentationType } from './instrumentation';
-import { resetTracingOwnerForTests } from './tracingOwner';
+import { addPropagateTraceHeaderCorsUrls, resetTracingOwnerForTests } from './tracingOwner';
 import { getTracingRegistry } from './tracingRegistry';
+import type { TracingInstrumentationOptions } from './types';
 
 const hadPerformanceObserver = Boolean(globalThis.PerformanceObserver);
 const originalRequest = globalThis.Request;
@@ -57,9 +58,11 @@ function setupApp(
   api: API,
   ignoreUrls: Array<string | RegExp> = [],
   drainTimeoutMs = 0,
-  apiUrl?: string
+  apiUrl?: string,
+  instrumentationOptions?: TracingInstrumentationOptions['instrumentationOptions']
 ): TracingInstrumentationType {
   const instrumentation = new TracingInstrumentation({
+    instrumentationOptions,
     routing: {
       enabled: true,
       drainTimeoutMs,
@@ -118,6 +121,7 @@ describe('routing network integration', () => {
   afterEach(() => {
     trace.disable();
     context.disable();
+    propagation.disable();
     resetTracingOwnerForTests();
     Object.defineProperty(globalThis, 'fetch', {
       configurable: true,
@@ -127,7 +131,7 @@ describe('routing network integration', () => {
     jest.useRealTimers();
   });
 
-  it('opens a reused routed XHR only once when the next URL is suppressed', () => {
+  it('opens a reused routed XHR only once and clears upstream state when the next URL is suppressed', () => {
     const ignoredUrl = 'https://api.example.test/private';
     const instrumentation = setupApp('app-a', '/a', api(), [ignoredUrl]);
     const originalXhr = globalThis.XMLHttpRequest;
@@ -139,8 +143,14 @@ describe('routing network integration', () => {
     class TestXMLHttpRequest {
       open(_method: string, _url: string): void {}
       send(_body?: unknown): void {}
+      addEventListener(_type: string, _listener: EventListenerOrEventListenerObject): void {}
+      removeEventListener(_type: string, _listener: EventListenerOrEventListenerObject): void {}
+      setRequestHeader(_name: string, _value: string): void {}
     }
     const nativeOpen = jest.spyOn(TestXMLHttpRequest.prototype, 'open');
+    const nativeSend = jest.spyOn(TestXMLHttpRequest.prototype, 'send');
+    const addEventListener = jest.spyOn(TestXMLHttpRequest.prototype, 'addEventListener');
+    const setRequestHeader = jest.spyOn(TestXMLHttpRequest.prototype, 'setRequestHeader');
     Object.defineProperty(globalThis, 'XMLHttpRequest', {
       configurable: true,
       writable: true,
@@ -150,15 +160,31 @@ describe('routing network integration', () => {
 
     try {
       instrumentation.initialize();
+      const xhrInstrumentation = getTracingRegistry()!.captureInstrumentations![1] as unknown as {
+        _xhrMem: WeakMap<XMLHttpRequest, unknown>;
+        _tasksCount: number;
+      };
       const xhr = new TestXMLHttpRequest();
       xhr.open('GET', 'https://api.example.test/first');
+      expect(xhrInstrumentation._xhrMem.get(xhr as unknown as XMLHttpRequest)).toBeDefined();
+
       xhr.open('GET', ignoredUrl);
+      expect(xhrInstrumentation._xhrMem.get(xhr as unknown as XMLHttpRequest)).toBeUndefined();
+
+      xhr.send();
 
       expect(nativeOpen).toHaveBeenCalledTimes(2);
       expect(nativeOpen).toHaveBeenLastCalledWith('GET', ignoredUrl);
+      expect(nativeSend).toHaveBeenCalledTimes(1);
+      expect(addEventListener).not.toHaveBeenCalled();
+      expect(setRequestHeader).not.toHaveBeenCalled();
+      expect(xhrInstrumentation._tasksCount).toBe(0);
     } finally {
       instrumentation.destroy();
       nativeOpen.mockRestore();
+      nativeSend.mockRestore();
+      addEventListener.mockRestore();
+      setRequestHeader.mockRestore();
       Object.defineProperty(globalThis, 'XMLHttpRequest', {
         configurable: true,
         writable: true,
@@ -616,6 +642,151 @@ describe('routing network integration', () => {
     } finally {
       first.destroy();
       second.destroy();
+    }
+  });
+
+  it('normalizes relative app ignoreUrls before routing capture suppression', async () => {
+    jest.useFakeTimers();
+    const app = api();
+    const nativeFetch = jest.fn(() =>
+      Promise.resolve({ status: 200, url: `${window.location.origin}/private` } as Response)
+    );
+    const nativeSend = jest.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(() => {});
+    const base = document.createElement('base');
+    base.href = `${window.location.origin}/api/`;
+    document.head.appendChild(base);
+    const instrumentation = setupApp('app-b', '/b', app, ['/private', 'secret']);
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      writable: true,
+      value: nativeFetch,
+    });
+    window.history.pushState({}, '', '/b');
+
+    try {
+      instrumentation.initialize();
+      const registry = getTracingRegistry()!;
+      const fetchInstrumentation = registry.captureInstrumentations![0] as unknown as { _tasksCount: number };
+      const xhrInstrumentation = registry.captureInstrumentations![1] as unknown as {
+        _xhrMem: WeakMap<XMLHttpRequest, unknown>;
+      };
+
+      await fetch('/private');
+      await fetch('secret');
+      const xhr = new XMLHttpRequest();
+      xhr.open('GET', '/private');
+      xhr.send();
+
+      const registration = registry.registrations[0]!;
+      await (registration.provider as WebTracerProvider).forceFlush();
+
+      expect(nativeFetch).toHaveBeenCalledTimes(2);
+      expect(nativeFetch).toHaveBeenNthCalledWith(1, '/private');
+      expect(nativeFetch).toHaveBeenNthCalledWith(2, 'secret');
+      expect(nativeSend).toHaveBeenCalledTimes(1);
+      expect(fetchInstrumentation._tasksCount).toBe(0);
+      expect(xhrInstrumentation._xhrMem.get(xhr)).toBeUndefined();
+      expect(app.pushTraces).not.toHaveBeenCalled();
+    } finally {
+      instrumentation.destroy();
+      base.remove();
+      nativeSend.mockRestore();
+      jest.runOnlyPendingTimers();
+    }
+  });
+
+  it('propagates trace headers using live routing and owner allowlists across fetch and XHR', async () => {
+    jest.useFakeTimers();
+    const appA = api();
+    const appB = api();
+    const appAUrl = 'https://app-a.example.test/orders';
+    const fetchBUrl = 'https://fetch-b.example.test/orders';
+    const xhrBUrl = 'https://xhr-b.example.test/orders';
+    const legacyOwnerUrl = 'https://legacy-owner.example.test/orders';
+    const first = setupApp('app-a', '/a', appA, [], 0, undefined, {
+      propagateTraceHeaderCorsUrls: [appAUrl],
+    });
+    const second = setupApp('app-b', '/b', appB, [], 0, undefined, {
+      fetchInstrumentationOptions: { propagateTraceHeaderCorsUrls: [fetchBUrl] },
+      xhrInstrumentationOptions: { propagateTraceHeaderCorsUrls: [xhrBUrl] },
+    });
+    const nativeFetch = jest.fn((input: RequestInfo | URL) =>
+      Promise.resolve({
+        status: 200,
+        url: String(input),
+        clone: () => ({ body: null }),
+      } as unknown as Response)
+    );
+    const nativeSend = jest.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(() => {});
+    const setRequestHeader = jest.spyOn(XMLHttpRequest.prototype, 'setRequestHeader').mockImplementation(() => {});
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      writable: true,
+      value: nativeFetch,
+    });
+    window.history.pushState({}, '', '/b');
+
+    try {
+      first.initialize();
+      second.initialize();
+      addPropagateTraceHeaderCorsUrls([legacyOwnerUrl]);
+
+      const fetchBOptions: RequestInit = {};
+      await fetch(fetchBUrl, fetchBOptions);
+      expect((fetchBOptions.headers as Headers).get('traceparent')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+
+      const legacyFetchOptions: RequestInit = {};
+      await fetch(legacyOwnerUrl, legacyFetchOptions);
+      expect((legacyFetchOptions.headers as Headers).get('traceparent')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+
+      const xhrOnlyFetchOptions: RequestInit = {};
+      await fetch(xhrBUrl, xhrOnlyFetchOptions);
+      expect(xhrOnlyFetchOptions.headers).toBeUndefined();
+
+      const xhrB = new XMLHttpRequest();
+      xhrB.open('GET', xhrBUrl);
+      xhrB.send();
+      expect(setRequestHeader).toHaveBeenCalledWith(
+        'traceparent',
+        expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
+      );
+
+      setRequestHeader.mockClear();
+      const legacyXhr = new XMLHttpRequest();
+      legacyXhr.open('GET', legacyOwnerUrl);
+      legacyXhr.send();
+      expect(setRequestHeader).toHaveBeenCalledWith(
+        'traceparent',
+        expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
+      );
+
+      setRequestHeader.mockClear();
+      const fetchOnlyXhr = new XMLHttpRequest();
+      fetchOnlyXhr.open('GET', fetchBUrl);
+      fetchOnlyXhr.send();
+      expect(setRequestHeader).not.toHaveBeenCalled();
+
+      // Destroying app A removes its allowlist from live resolution even though app A's URL was in
+      // the initial array snapshot passed to OTel.
+      first.destroy();
+      setRequestHeader.mockClear();
+
+      const destroyedAppFetchOptions: RequestInit = {};
+      await fetch(appAUrl, destroyedAppFetchOptions);
+      expect(destroyedAppFetchOptions.headers).toBeUndefined();
+
+      const destroyedAppXhr = new XMLHttpRequest();
+      destroyedAppXhr.open('GET', appAUrl);
+      destroyedAppXhr.send();
+      expect(setRequestHeader).not.toHaveBeenCalled();
+
+      jest.runOnlyPendingTimers();
+    } finally {
+      first.destroy();
+      second.destroy();
+      nativeSend.mockRestore();
+      setRequestHeader.mockRestore();
+      jest.runOnlyPendingTimers();
     }
   });
 });

@@ -7,10 +7,12 @@ import { faro, getUrlFromResource, type UserActionInternalInterface, UserActionS
 
 type Parent = {
   _createSpan: (xhr: XMLHttpRequest, url: string, method: string) => Span | undefined;
+  _cleanPreviousSpanInformation?: (xhr: XMLHttpRequest) => void;
 };
 
 export class FaroXhrInstrumentation extends XMLHttpRequestInstrumentation {
   private parentCreateSpan: Parent['_createSpan'];
+  private parentCleanPreviousSpanInformation?: (xhr: XMLHttpRequest) => void;
 
   constructor(
     config: XMLHttpRequestInstrumentationConfig = {},
@@ -23,6 +25,11 @@ export class FaroXhrInstrumentation extends XMLHttpRequestInstrumentation {
 
     const self = this as any as Parent;
     this.parentCreateSpan = self._createSpan.bind(this);
+    this.parentCleanPreviousSpanInformation = self._cleanPreviousSpanInformation?.bind(this);
+  }
+
+  clearRequestState(xhr: XMLHttpRequest): void {
+    this.parentCleanPreviousSpanInformation?.(xhr);
   }
 
   // Patching the parent's private method to handle url type string or URL

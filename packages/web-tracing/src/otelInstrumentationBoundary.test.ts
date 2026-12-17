@@ -348,4 +348,98 @@ describe('installed OTel network instrumentation boundary', () => {
       unwrap(instrumentation, XMLHttpRequest.prototype, 'send');
     }
   });
+
+  it('evaluates propagateTraceHeaderCorsUrls through some() for cross-origin fetch and XHR', async () => {
+    jest.useFakeTimers();
+
+    const processor = new StartedSpanProcessor();
+    const provider = new BasicTracerProvider({ spanProcessors: [processor] });
+    const crossOriginUrl = 'https://cors-live.example.test/orders';
+    let livePatterns: Array<string | RegExp> = [];
+    const liveView: Array<string | RegExp> = [];
+    Object.defineProperty(liveView, 'some', {
+      configurable: true,
+      enumerable: false,
+      value: (
+        predicate: (value: string | RegExp, index: number, array: Array<string | RegExp>) => unknown,
+        thisArg?: unknown
+      ) => livePatterns.some(predicate, thisArg),
+    });
+
+    const fetchInstrumentation = new FetchInstrumentation({
+      enabled: false,
+      propagateTraceHeaderCorsUrls: liveView,
+    });
+    const xhrInstrumentation = new XMLHttpRequestInstrumentation({
+      enabled: false,
+      propagateTraceHeaderCorsUrls: liveView,
+    });
+    const originalFetch = globalThis.fetch;
+    const nativeFetch = jest.fn(() =>
+      Promise.resolve({
+        status: 200,
+        url: crossOriginUrl,
+        clone: () => ({ body: null }),
+      } as unknown as Response)
+    );
+    const nativeSend = jest.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(() => {});
+    const setRequestHeader = jest.spyOn(XMLHttpRequest.prototype, 'setRequestHeader').mockImplementation(() => {});
+
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      writable: true,
+      value: nativeFetch,
+    });
+    propagation.setGlobalPropagator(new W3CTraceContextPropagator());
+
+    try {
+      fetchInstrumentation.setTracerProvider(provider);
+      xhrInstrumentation.setTracerProvider(provider);
+      fetchInstrumentation.enable();
+      xhrInstrumentation.enable();
+
+      // The array snapshot is empty; OTel only sees updates added after enable() if it calls .some().
+      livePatterns = [crossOriginUrl];
+
+      const allowedFetchOptions: RequestInit = {};
+      await fetch(crossOriginUrl, allowedFetchOptions);
+      expect((allowedFetchOptions.headers as Headers).get('traceparent')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+
+      const allowedXhr = new XMLHttpRequest();
+      allowedXhr.open('GET', crossOriginUrl);
+      allowedXhr.send();
+      expect(setRequestHeader).toHaveBeenCalledWith(
+        'traceparent',
+        expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
+      );
+
+      setRequestHeader.mockClear();
+      livePatterns = [];
+
+      const blockedFetchOptions: RequestInit = {};
+      await fetch(crossOriginUrl, blockedFetchOptions);
+      expect(blockedFetchOptions.headers).toBeUndefined();
+
+      const blockedXhr = new XMLHttpRequest();
+      blockedXhr.open('GET', crossOriginUrl);
+      blockedXhr.send();
+      expect(setRequestHeader).not.toHaveBeenCalled();
+
+      jest.runOnlyPendingTimers();
+    } finally {
+      fetchInstrumentation.disable();
+      xhrInstrumentation.disable();
+      unwrap(fetchInstrumentation, globalThis, 'fetch');
+      unwrap(xhrInstrumentation, XMLHttpRequest.prototype, 'open');
+      unwrap(xhrInstrumentation, XMLHttpRequest.prototype, 'send');
+      Object.defineProperty(globalThis, 'fetch', {
+        configurable: true,
+        writable: true,
+        value: originalFetch,
+      });
+      nativeSend.mockRestore();
+      setRequestHeader.mockRestore();
+      propagation.disable();
+    }
+  });
 });

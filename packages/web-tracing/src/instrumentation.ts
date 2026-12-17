@@ -210,15 +210,27 @@ function installRoutingCaptureGates(
         : (xhrPrototype.open as unknown as XhrOpen);
     const routedOpen = xhrPrototype.open as unknown as XhrOpen;
     const routedXhrs = new WeakSet<XMLHttpRequest>();
+    const clearXhrRequestState = (xhr: XMLHttpRequest): void => {
+      for (const instrumentation of registry.captureInstrumentations ?? []) {
+        const candidate = instrumentation as {
+          clearRequestState?: (target: XMLHttpRequest) => void;
+          _cleanPreviousSpanInformation?: (target: XMLHttpRequest) => void;
+        };
+        if (typeof candidate.clearRequestState === 'function') {
+          candidate.clearRequestState(xhr);
+        } else if (typeof candidate._cleanPreviousSpanInformation === 'function') {
+          candidate._cleanPreviousSpanInformation(xhr);
+        }
+      }
+    };
     const gatedOpen = function (this: XMLHttpRequest, ...args: unknown[]) {
       const url = normalizeCaptureRequestUrl(args[1]);
       if (url && shouldBypass(url, '@opentelemetry/instrumentation-xml-http-request')) {
-        // Upstream open() clears its private request state before replacing it. If this object
-        // already went through the routed wrapper, let the wrapper perform that cleanup while
-        // retaining the suppressed decision for the subsequent send().
+        // Clear any upstream request state left from a prior routed open() without running the
+        // span-creating wrapper on the suppressed URL.
         if (routedXhrs.has(this)) {
           routedXhrs.delete(this);
-          return routedOpen.apply(this, args);
+          clearXhrRequestState(this);
         }
         return nativeOpen.apply(this, args);
       }
@@ -388,7 +400,7 @@ export class TracingInstrumentation extends BaseInstrumentation {
         drainTimeoutMs,
         fallback: routingOptions?.fallbackForUnmatchedSpans === true,
         collectorIgnoreUrls: this.getCollectorIgnoreUrls(),
-        appIgnoreUrls: this.config.ignoreUrls ?? [],
+        appIgnoreUrls: normalizeIgnoreUrls(this.config.ignoreUrls ?? []),
         propagateTraceHeaderCorsUrls: options.instrumentationOptions?.propagateTraceHeaderCorsUrls ?? [],
         fetchPropagateTraceHeaderCorsUrls:
           options.instrumentationOptions?.fetchInstrumentationOptions?.propagateTraceHeaderCorsUrls,
