@@ -47,7 +47,8 @@
     "quality:lint:fix:eslint": "eslint --fix --cache --cache-location ../../.cache/eslint/sampling \"./**/*.{js,jsx,ts,tsx}\"",
     "quality:lint:fix:prettier": "prettier --cache --cache-location=../../.cache/prettier/sampling --ignore-path ../../.prettierignore -w \"./**/*.{js,jsx,ts,tsx,css,scss,md,yaml,yml,json}\"",
     "quality:circular-deps": "madge --circular .",
-    "vectors:check": "scripts/check-vectors.sh"
+    "vectors:check": "scripts/check-vectors.sh",
+    "test:packed": "node --test scripts/test-packed.mjs"
   },
   "publishConfig": {
     "access": "public"

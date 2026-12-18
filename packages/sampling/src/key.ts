@@ -104,8 +104,8 @@ export function keyFraction(sessionId: string): number {
  *   replay roll:   keyU32(sessionId + "\0replay\0")
  *   trigger roll:  keyU32(sessionId + "\0trigger\0" + ruleId)
  *
- * Session ids match ^[a-zA-Z0-9_.@:-]+$ and rule ids ^[A-Za-z0-9_-]{1,64}$, so neither can
- * contain NUL and the three inputs are distinct by construction.
+ * The engine checks session ids against ^[a-zA-Z0-9_.@:-]{1,128}$ and rule ids against
+ * ^[A-Za-z0-9_-]{1,64}$. Neither can contain NUL. These low-level helpers accept any string.
  */
 export function replayRollInput(sessionId: string): string {
   return sessionId + '\u0000replay\u0000';

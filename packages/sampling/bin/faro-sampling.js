@@ -8,6 +8,7 @@
 // Runs the built package (dist/cjs), so `yarn build` first in the monorepo.
 
 const { readFileSync } = require('node:fs');
+const { TextDecoder } = require('node:util');
 
 const { parse, RuleDocumentError } = require('../dist/cjs/index.js');
 
@@ -17,17 +18,19 @@ function usage(code) {
 }
 
 function load(path) {
-  let text;
+  let bytes;
   try {
-    text = path === '-' ? readFileSync(0, 'utf8') : readFileSync(path, 'utf8');
+    bytes = readFileSync(path === '-' ? 0 : path);
   } catch (err) {
     console.error(`cannot read ${path}: ${err.message}`);
     process.exit(2);
   }
   try {
+    // Replacement characters in a glob would change both matching and the hash.
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
     return JSON.parse(text);
   } catch (err) {
-    console.error(`${path} is not valid JSON: ${err.message}`);
+    console.error(`${path} is not valid JSON (expected UTF-8): ${err.message}`);
     process.exit(1);
   }
 }

@@ -37,6 +37,10 @@ const restored = restoreSession(doc, state);
 // A session that is not decided yet restores under the current rules and is decided by them.
 ```
 
+Use a Faro session id matching `^[a-zA-Z0-9_.@:-]{1,128}$`. This excludes the NUL separator used in roll inputs.
+`createSession()` and standalone `decide()` throw `TypeError` for invalid ids. `restoreSession()` returns `null`.
+The low-level hash and roll helpers accept arbitrary strings.
+
 `Attributes` is a flat map of dotted paths (`session.attributes.FI`, `browser.userAgent`, `app.version`).
 `SessionEvent.fields` is a flat map of strings; `web_vital_threshold` compares `fields.value` numerically against
 `match.threshold`.
@@ -52,6 +56,10 @@ npx --package @grafana/faro-sampling faro-sampling hash rules.json
 
 Name the scoped package as above. A bare `npx faro-sampling` asks the registry for an unscoped package of that name,
 which is not this one.
+
+Both commands accept a file path or `-` for standard input. They exit with status 1 for invalid UTF-8 or malformed JSON.
+After building the workspace, run `yarn workspace @grafana/faro-sampling test:packed` to check the library and CLI
+in an offline install of the package tarball.
 
 ## Semantics pinned by the tests
 
@@ -102,6 +110,8 @@ Start a fresh session in that case.
 
 - `armedRuleIds` records the rules armed at the decision point in document order. A platform skips unsupported
   triggers but preserves their ids and earlier results when saving, so a later platform can use them again.
+  If any rule of a trigger type was armed, all unscoped rules of that type must be present. An empty set can
+  be valid when the original platform supported none of the triggers.
 - `firedRuleIds` records each matching rule once in the order it first matched, including `triggerRate` misses.
   The first passing rule determines `keptByRule` and `triggerRate`. A later match can still add replay.
 

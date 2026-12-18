@@ -520,6 +520,35 @@ describe('matching', () => {
   });
 });
 
+describe('session ids', () => {
+  const parsed = parse(doc([]));
+
+  it.each(['a', 'A09_.@:-', 'x'.repeat(128)])('accepts a valid Faro session id %j', (id) => {
+    const s = createSession(parsed, id);
+    expect(restoreSession(parsed, s.serialize())?.sessionId).toBe(id);
+    expect(s.decide({}).decision).toEqual(decide(parsed, {}, id));
+    expect(restoreSession(parsed, s.serialize())?.verdict).toEqual(s.verdict);
+  });
+
+  it.each(['', 'a b', 'a\n', 'a\0replay\0', 'a\0trigger\0rule', 'é', 'x'.repeat(129), 42 as never])(
+    'rejects invalid Faro session id %j at all entry points',
+    (id) => {
+      expect(() => createSession(parsed, id)).toThrow(TypeError);
+      expect(() => decide(parsed, {}, id)).toThrow(TypeError);
+      const s = createSession(parsed, 'valid');
+      expect(restoreSession(parsed, { ...s.serialize(), sessionId: id })).toBeNull();
+      if (typeof id === 'string') {
+        s.decide({});
+        const state = s.serialize();
+        state.sessionId = id;
+        state.decision!.verdict.sessionId = id;
+        state.decision!.verdict.keyU32 = keyU32(id);
+        expect(restoreSession(parsed, state)).toBeNull();
+      }
+    }
+  );
+});
+
 describe('decide', () => {
   it('session A: acme, in base sample, armed set includes the scoped vip-checkout trigger; page_view upgrades to both', () => {
     const s = createSession(parse(DOC), SID_IN_5);
@@ -939,11 +968,41 @@ describe('serialize and restore', () => {
     const parsed = parse(DOC);
     const s = createSession(parsed, SID_OUT);
     s.decide(bot);
-    const state = roundTrip(s);
-    state.decision.armedRuleIds.push('errors');
-    expect(restoreSession(parsed, state)).toBeNull();
-    state.decision.dropped = 'true';
-    expect(restoreSession(parsed, state)).toBeNull();
+    const withArmed = roundTrip(s);
+    withArmed.decision.armedRuleIds.push('errors');
+    expect(restoreSession(parsed, withArmed)).toBeNull();
+    const withInvalidFlag = roundTrip(s);
+    withInvalidFlag.decision.dropped = 'true';
+    expect(restoreSession(parsed, withInvalidFlag)).toBeNull();
+  });
+
+  it('requires every unscoped rule for a type known to have been supported at decision time', () => {
+    const rules = doc([
+      { id: 'zero', action: 'keep_session', baseRate: 0 },
+      { id: 'keep', action: 'keep_session', trigger: { type: 'error' } },
+      { id: 'replay', action: 'keep_session_and_replay', trigger: { type: 'error' }, scope: {} },
+      { id: 'staff', action: 'keep_session', trigger: { type: 'error' }, scope: { role: 'staff' } },
+    ]);
+    const full = parse(rules);
+    const limited = parse(rules, new Set());
+    const s = createSession(full, SID_OUT);
+    s.decide({});
+    const state = s.serialize();
+    expect(state.decision!.armedRuleIds).toEqual(['keep', 'replay']);
+    const restored = restoreSession(full, state)!;
+    restored.observe({ type: 'error', fields: {} });
+    expect(restored.verdict?.replayKept).toBe(true);
+
+    for (const id of ['keep', 'replay', 'staff']) {
+      const incomplete = s.serialize();
+      incomplete.decision!.armedRuleIds = [id];
+      expect(restoreSession(full, incomplete)).toBeNull();
+      expect(restoreSession(limited, incomplete)).toBeNull();
+    }
+
+    const unsupported = createSession(limited, SID_OUT);
+    unsupported.decide({});
+    expect(restoreSession(full, unsupported.serialize())?.decision?.armed).toEqual([]);
   });
 
   it('uses the first passing trigger in evaluation order and keeps subsequent replay upgrades', () => {

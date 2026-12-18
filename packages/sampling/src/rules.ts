@@ -91,6 +91,18 @@ export class RuleDocumentError extends Error {
 /** Rule ids: author-chosen, stable across edits and reorders, label-safe. */
 export const RULE_ID: RegExp = /^[A-Za-z0-9_-]{1,64}$/;
 
+// Faro session.id (spec/components/schemas/session.yaml). In particular, NUL
+// separates the roll inputs and must never occur in the id itself.
+function isSessionId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9_.@:-]{1,128}$/.test(value);
+}
+
+function validateSessionId(sessionId: string): void {
+  if (!isSessionId(sessionId)) {
+    throw new TypeError('sessionId must be 1 to 128 characters of A-Z, a-z, 0-9, _, ., @, : or -');
+  }
+}
+
 // ---------------------------------------------------------------------------------------
 // Parse and validate
 // ---------------------------------------------------------------------------------------
@@ -601,6 +613,7 @@ export interface Decision {
  * are unordered: every matching, non-inert one is armed.
  */
 export function decide(doc: ParsedDocument, attributes: Attributes, sessionId: string): Decision {
+  validateSessionId(sessionId);
   const matching = doc.rules.filter((r) => matchScope(r.rule.scope, attributes));
   const first = matching.find((r) => r.kind !== 'trigger');
   const triggers = matching.filter((r) => r.kind === 'trigger' && !r.inert);
@@ -696,6 +709,7 @@ export interface Session {
 }
 
 export function createSession(doc: ParsedDocument, sessionId: string): Session {
+  validateSessionId(sessionId);
   return buildSession(doc, sessionId);
 }
 
@@ -741,7 +755,7 @@ export function restoreSession(doc: ParsedDocument, state: unknown): Session | n
   if (
     !hasFields(state, ['v', 'sessionId', 'pending', 'firedRuleIds', 'decision']) ||
     state['v'] !== 1 ||
-    typeof state['sessionId'] !== 'string'
+    !isSessionId(state['sessionId'])
   ) {
     return null;
   }
@@ -787,13 +801,25 @@ export function restoreSession(doc: ParsedDocument, state: unknown): Session | n
   );
   // The saved ids must be a subsequence of the document's trigger ids.
   const armed = new Map<string, ParsedRule>();
+  const armedTypes = new Set<string>();
   const armedIds = raw['armedRuleIds'];
   for (const entry of doc.rules) {
     if (entry.kind === 'trigger' && entry.rule.id === armedIds[armed.size]) {
       armed.set(entry.rule.id, entry);
+      armedTypes.add(entry.rule.trigger!.type);
     }
   }
   if (armed.size !== armedIds.length) {
+    return null;
+  }
+  // An armed rule proves its type was supported at D. Every unscoped rule
+  // of that type must also have been armed, even if this platform lacks it.
+  if (
+    doc.rules.some(
+      ({ kind, rule }) =>
+        kind === 'trigger' && armedTypes.has(rule.trigger!.type) && isEmptyScope(rule.scope) && !armed.has(rule.id)
+    )
+  ) {
     return null;
   }
   // An unsupported trigger cannot fire here. Preserve its history and its id for the next platform.
