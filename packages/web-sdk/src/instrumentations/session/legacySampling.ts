@@ -18,7 +18,7 @@ export function isSampled(context: SessionContext = faro): boolean {
   }
 
   try {
-    const crypto = typeof window !== 'undefined' ? window.crypto : undefined;
+    const crypto = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
     if (typeof crypto?.getRandomValues === 'function') {
       const random = new Uint32Array(1);
       crypto.getRandomValues(random);
