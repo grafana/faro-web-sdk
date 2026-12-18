@@ -104,6 +104,55 @@ describe('registerOnerror', () => {
     expect((transport.items[0]?.payload as ExceptionEventExtended).value).toEqual('Tracked error');
   });
 
+  it('sends unhandled_error category and omits fatal', () => {
+    const transport = new MockTransport();
+    const { api } = initializeFaro(
+      mockConfig({
+        transports: [transport],
+      })
+    );
+
+    registerOnerror(api);
+
+    window.onerror?.('uncaught boom', 'some file', 10, 10, new Error('uncaught boom'));
+    window.onerror?.('string error', 'some file', 12, 4, undefined);
+
+    expect(transport.items).toHaveLength(2);
+    const first = transport.items[0]?.payload as ExceptionEvent;
+    const second = transport.items[1]?.payload as ExceptionEvent;
+    expect(first.category).toBe('unhandled_error');
+    expect('fatal' in first).toBe(false);
+    expect(second.category).toBe('unhandled_error');
+    expect('fatal' in second).toBe(false);
+  });
+
+  it('does not deduplicate an unhandled error against an identical handled pushError call', () => {
+    const transport = new MockTransport();
+    const { api } = initializeFaro(
+      makeCoreConfig(
+        mockConfig({
+          dedupe: true,
+          transports: [transport],
+        })
+      )!
+    );
+
+    registerOnerror(api);
+
+    const err = new Error('shared error');
+    api.pushError(err);
+    window.onerror?.(err.message, 'app.js', 10, 10, err);
+
+    expect(transport.items).toHaveLength(2);
+    const first = transport.items[0]?.payload as ExceptionEvent;
+    const second = transport.items[1]?.payload as ExceptionEvent;
+    expect(first.type).toBe(second.type);
+    expect(first.value).toBe(second.value);
+    expect(first.stacktrace).toEqual(second.stacktrace);
+    expect(first.category).toBe('handled_error');
+    expect(second.category).toBe('unhandled_error');
+  });
+
   describe('window.onerror with multiple instances', () => {
     it('will notify all isolated instances when an error occurs', () => {
       const transport1 = new MockTransport();

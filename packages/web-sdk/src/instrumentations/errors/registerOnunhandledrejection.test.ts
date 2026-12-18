@@ -32,7 +32,31 @@ describe('registerOnunhandledrejection', () => {
     window.dispatchEvent(rejectionEvent);
 
     expect(transport.items).toHaveLength(1);
-    expect((transport.items[0] as TransportItem<ExceptionEventExtended>).payload.value).toBe('test rejection');
+    const payload = (transport.items[0] as TransportItem<ExceptionEventExtended>).payload;
+    expect(payload.value).toBe('test rejection');
+    expect(payload.category).toBe('unhandled_error');
+    expect('fatal' in payload).toBe(false);
+  });
+
+  it('sends unhandled_error category for primitive rejections', () => {
+    const transport = new MockTransport();
+    const { api } = initializeFaro(
+      mockConfig({
+        transports: [transport],
+      })
+    );
+
+    registerOnunhandledrejection(api);
+
+    const rejectionEvent = new Event('unhandledrejection') as any;
+    rejectionEvent.reason = 'primitive failure';
+
+    window.dispatchEvent(rejectionEvent);
+
+    expect(transport.items).toHaveLength(1);
+    const payload = (transport.items[0] as TransportItem<ExceptionEventExtended>).payload;
+    expect(payload.category).toBe('unhandled_error');
+    expect('fatal' in payload).toBe(false);
   });
 
   describe('behavior with multiple instances', () => {

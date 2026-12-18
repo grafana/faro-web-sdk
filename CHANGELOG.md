@@ -4,6 +4,9 @@
 
 ### Features
 
+- **core, web-sdk:** add `category` to exception payloads (defaulting to `handled_error`, with `unhandled_error`
+  for `window.onerror` and unhandled promise rejections), replace `fatal` with `category` in exception deduplication,
+  and deprecate the `fatal` option ([#2419](https://github.com/grafana/faro-web-sdk/issues/2419))
 - **replay:** expose `maskTextFn` for custom text masking in snapshots and text changes
 - **web-sdk:** enable navigation instrumentation by default. Pass `trackNavigation: false` to
   `getWebInstrumentations()` or omit `NavigationInstrumentation` from a custom `instrumentations` array to disable it.

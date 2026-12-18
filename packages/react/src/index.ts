@@ -156,6 +156,7 @@ export type {
   EventAttributes,
   EventEvent,
   EventsAPI,
+  ExceptionCategory,
   ExceptionEvent,
   ExceptionStackFrame,
   ExceptionsAPI,
