@@ -88,8 +88,9 @@ in an offline install of the package tarball.
 - Unknown trigger types are inert with a warning, not errors. A `web_vital_threshold` whose `match.threshold` is not a
   finite number is a parse error: `Number('200ms')` is NaN, and a NaN threshold would fire on every event. An event
   whose `value` is missing, blank or not a number never fires.
-- A match or a scope only reads fields the map really has. A field named like something every object inherits
-  (`constructor`, `toString`) is absent unless it was set.
+- `scope` and `match` use only the map's own enumerable properties. An empty scope matches every session, even
+  when the page adds fields to `Object.prototype`. Attribute and event fields such as `constructor` and
+  `toString` are absent unless explicitly set.
 - Scope is matched once, at D, and never again. Events before D are queued and resolved at D against the armed set.
 - Each armed rule fires at most once per session; a `triggerRate` miss is remembered so repeated events do not re-roll.
 - `keptBy` moves `null -> trigger`, `sample -> both`; the first firing rule names `keptByRule` and `triggerRate`;

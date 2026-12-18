@@ -62,7 +62,56 @@ const SID_OUT = sidWhere((k) => k >= 0.5); // out at 0.05
 const doc = (rules: unknown[]) => ({ schema: SCHEMA, rules });
 const rejects = (rules: unknown[], re: RegExp) => expect(() => parse(doc(rules))).toThrow(re);
 
+function withInheritedIndex<T>(index: number, value: unknown, run: () => T): T {
+  const previous = Object.getOwnPropertyDescriptor(Object.prototype, index);
+  Object.defineProperty(Object.prototype, index, { configurable: true, writable: true, value });
+  try {
+    return run();
+  } finally {
+    if (previous) {
+      Object.defineProperty(Object.prototype, index, previous);
+    } else {
+      Reflect.deleteProperty(Object.prototype, index);
+    }
+  }
+}
+
 describe('parse', () => {
+  it('ignores inherited array entries when there is no base rule or catch-all', () => {
+    const input = doc([{ id: 'bots', action: 'drop', scope: { role: 'bot' } }]);
+    const expected = parse(input);
+    expect(withInheritedIndex(0, 'unrelated', () => parse(input))).toEqual(expected);
+    const absent = { kind: 'exclusion', rule: { id: 'absent' } };
+    expect(withInheritedIndex(-1, absent, () => parse(input)).warnings).toEqual([]);
+  });
+
+  it('uses only own JSON fields in scopes and matches from a realm with inherited strings', () => {
+    const foreign = (input: unknown) =>
+      runInNewContext('Object.prototype.sdkVersion = "1"; Object.prototype.role = "bot"; JSON.parse(input)', {
+        input: JSON.stringify(input),
+      });
+    const drop = { id: 'bots', action: 'drop' };
+    const input = doc([
+      { ...drop, scope: { role: 'bot' } },
+      { id: 'errors', action: 'keep_session', trigger: { type: 'error', match: { code: '5*' } } },
+      { id: 'views', action: 'keep_session', trigger: { type: 'page_view', match: {} } },
+    ]);
+    const parsed = parse(foreign(input));
+    expect(parsed.rulesHash).toBe(parse(input).rulesHash);
+    expect(decide(parsed, { role: 'bot' }, SID_OUT).dropped).toBe(true);
+    const s = createSession(parsed, SID_OUT);
+    expect(s.decide({}).decision.dropped).toBe(false);
+    expect(s.observe({ type: 'error', fields: { code: '400' } }).fired).toHaveLength(0);
+    expect(s.observe({ type: 'error', fields: { code: '500' } }).fired).toHaveLength(1);
+    expect(s.observe({ type: 'page_view', fields: {} }).fired).toHaveLength(1);
+
+    const empty = parse(foreign(doc([{ ...drop, scope: {} }])));
+    expect(empty.rulesHash).toBe(parse(doc([drop])).rulesHash);
+    expect(decide(empty, {}, SID_OUT).dropped).toBe(true);
+    expect(empty.warnings).toEqual([expect.stringMatching(/drops every session/)]);
+    expect(canonicalize(foreign({ extension: { scope: {} } }))).toBe('{"extension":{"scope":{}}}');
+  });
+
   it('ignores enumerable helpers on the host and foreign Object prototypes', () => {
     const expected = parse(DOC);
     const s = createSession(expected, SID_OUT);
@@ -116,14 +165,13 @@ describe('parse', () => {
       new Map([['role', 'bot']]),
       new Set(),
       new Date(),
+      Object.create({ role: 'bot' }),
       Object.create(parent),
       { role: undefined },
     ]) {
       expect(() => parse(doc([{ ...drop, scope }]))).toThrow(RuleDocumentError);
     }
     expect(() => parse(doc([Object.assign(Object.create(parent), drop)]))).toThrow(RuleDocumentError);
-    const inherited = runInNewContext('Object.prototype.role = "bot"; ({})');
-    expect(() => parse(doc([{ ...drop, scope: inherited }]))).toThrow(RuleDocumentError);
     const trigger = { type: 'error', match: /payment/ };
     expect(() => parse(doc([{ id: 'payment', action: 'keep_session', trigger }]))).toThrow(RuleDocumentError);
   });
@@ -550,6 +598,21 @@ describe('session ids', () => {
 });
 
 describe('decide', () => {
+  it.each([
+    { id: 'zero', action: 'keep_session', baseRate: 0 },
+    { id: 'one', action: 'keep_session', baseRate: 1 },
+    { id: 'drop', action: 'drop' },
+  ])('ignores an inherited first element when no rules fire ($id)', (rule) => {
+    const parsed = parse(doc([rule]));
+    const expected = decide(parsed, {}, SID_OUT);
+    const session = createSession(parsed, SID_OUT);
+    const result = withInheritedIndex(0, 'unrelated', () => session.decide({}));
+    expect(result).toEqual({ decision: expected, fired: [] });
+    const event = withInheritedIndex(0, 'unrelated', () => session.observe({ type: 'error', fields: {} }));
+    expect(event).toEqual({ changed: false, fired: [] });
+    expect(restoreSession(parsed, session.serialize())?.decision).toEqual(expected);
+  });
+
   it('session A: acme, in base sample, armed set includes the scoped vip-checkout trigger; page_view upgrades to both', () => {
     const s = createSession(parse(DOC), SID_IN_5);
     const { decision } = s.decide(acme);
@@ -843,6 +906,16 @@ describe('rates', () => {
 
 describe('serialize and restore', () => {
   const roundTrip = (s: ReturnType<typeof createSession>) => JSON.parse(JSON.stringify(s.serialize()));
+
+  it('stops reading armed ids at the end of the saved array', () => {
+    const parsed = parse(DOC, new Set(['error']));
+    const s = createSession(parsed, SID_OUT);
+    s.decide(other);
+    const state = s.serialize();
+    expect(state.decision!.armedRuleIds).toEqual(['errors']);
+    const restored = withInheritedIndex(1, 'checkout-failed', () => restoreSession(parsed, state));
+    expect(restored?.serialize()).toEqual(state);
+  });
 
   it('requires own properties at every level of stored state', () => {
     const parsed = parse(DOC);

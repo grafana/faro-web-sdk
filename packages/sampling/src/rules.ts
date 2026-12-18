@@ -150,18 +150,6 @@ function isStringMap(v: unknown): v is Record<string, string> {
   return isRecord(v) && Object.keys(v).every((k) => typeof v[k] === 'string');
 }
 
-// An inherited string glob would disappear on copy, potentially turning a filter
-// into a catch-all. Inspect descriptors so we never invoke an inherited getter.
-function hasInheritedGlob(map: Record<string, unknown>): boolean {
-  const proto = Object.getPrototypeOf(map);
-  return (
-    proto !== null &&
-    Object.keys(proto).some(
-      (key) => !hasOwn(map, key) && typeof Object.getOwnPropertyDescriptor(proto, key)?.value === 'string'
-    )
-  );
-}
-
 function isEmptyScope(scope: Record<string, string> | undefined): boolean {
   return !scope || Object.keys(scope).length === 0;
 }
@@ -221,9 +209,6 @@ function snapshot(value: unknown, ancestors = new Set<object>()): unknown {
     for (const key of Object.keys(value)) {
       checkUnicode(key);
       const field = value[key];
-      if ((key === 'scope' || key === 'match') && isRecord(field) && hasInheritedGlob(field)) {
-        throw new RuleDocumentError(`inherited glob in ${key}`);
-      }
       // Keep undefined until the string-map checks. Silently omitting the
       // last invalid glob in a scope would make that scope match everyone.
       out[key] = field === undefined ? undefined : snapshot(field, ancestors);
@@ -396,7 +381,7 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
     const names = baseRules.map((r) => JSON.stringify(r.rule.id)).join(', ');
     throw new RuleDocumentError(`a document has at most one base rate rule; found ${baseRules.length}: ${names}`);
   }
-  const baseRule = baseRules[0];
+  const baseRule = baseRules.length === 0 ? undefined : baseRules[0];
   if (baseRule && !isEmptyScope(baseRule.rule.scope)) {
     throw new RuleDocumentError(
       `rule ${JSON.stringify(baseRule.rule.id)}: the base rate rule cannot have a scope; use drop rules to exclude sessions`
@@ -408,17 +393,17 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
   // the base rate rule always unscoped, this fires when a drop rule is placed below it.
   const withoutTrigger = rules.filter((r) => r.kind !== 'trigger');
   const catchAll = withoutTrigger.findIndex((r) => isEmptyScope(r.rule.scope));
-  const globalRule = withoutTrigger[catchAll];
+  const globalRule = catchAll === -1 ? undefined : withoutTrigger[catchAll];
   if (globalRule?.kind === 'exclusion') {
     warnings.push(`rule ${JSON.stringify(globalRule.rule.id)} drops every session`);
   }
-  if (catchAll !== -1 && catchAll < withoutTrigger.length - 1) {
+  if (globalRule && catchAll < withoutTrigger.length - 1) {
     const shadowed = withoutTrigger
       .slice(catchAll + 1)
       .map((r) => JSON.stringify(r.rule.id))
       .join(', ');
     warnings.push(
-      `rule ${JSON.stringify(withoutTrigger[catchAll]!.rule.id)} matches every session, so later rules without a trigger are unreachable: ${shadowed}`
+      `rule ${JSON.stringify(globalRule.rule.id)} matches every session, so later rules without a trigger are unreachable: ${shadowed}`
     );
   }
 
@@ -727,10 +712,11 @@ function rollTrigger(sessionId: string, rule: Rule): Fired | null {
 
 // Previously captured metadata holds the old verdict. Replace it only when the keep widens.
 function applyFired(decision: Decision, fired: Fired[]): Decision {
-  const first = fired[0];
-  if (!first) {
+  // An empty array can still inherit a value at index zero from the host page.
+  if (fired.length === 0) {
     return decision;
   }
+  const first = fired[0]!;
   const previous = decision.verdict;
   const replayKept = previous.replayKept || fired.some((f) => f.action === 'keep_session_and_replay');
   if (previous.keptByRule !== null && previous.replayKept === replayKept) {
@@ -804,6 +790,9 @@ export function restoreSession(doc: ParsedDocument, state: unknown): Session | n
   const armedTypes = new Set<string>();
   const armedIds = raw['armedRuleIds'];
   for (const entry of doc.rules) {
+    if (armed.size === armedIds.length) {
+      break;
+    }
     if (entry.kind === 'trigger' && entry.rule.id === armedIds[armed.size]) {
       armed.set(entry.rule.id, entry);
       armedTypes.add(entry.rule.trigger!.type);
