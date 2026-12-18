@@ -2,7 +2,7 @@ import { dateNow, deepEqual, EVENT_OVERRIDES_SERVICE_NAME, faro, genShortID, isE
 import type { Meta, MetaOverrides } from '@grafana/faro-core';
 import { getInternalMetas } from '@grafana/faro-core/internal';
 
-import { isLocalStorageAvailable, isSessionStorageAvailable } from '../../../utils';
+import { canStoreItems, webStorageType } from '../../../utils/webStorage';
 
 import { SESSION_EXPIRATION_TIME, SESSION_INACTIVITY_TIME } from './sessionConstants';
 import type { FaroUserSession, SessionContext } from './types';
@@ -82,7 +82,7 @@ export function getUserSessionUpdater(
     const sessionTrackingConfig = context.config.sessionTracking;
     const isPersistentSessions = sessionTrackingConfig?.persistent;
 
-    if ((isPersistentSessions && !isLocalStorageAvailable) || (!isPersistentSessions && !isSessionStorageAvailable)) {
+    if (!canStoreItems(isPersistentSessions ? webStorageType.local : webStorageType.session)) {
       return;
     }
 

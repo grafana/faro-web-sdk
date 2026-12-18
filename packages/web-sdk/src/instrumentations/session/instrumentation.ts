@@ -10,6 +10,7 @@ import type { BeforeSendHook, Config, Meta, MetaSession } from '@grafana/faro-co
 import { getInternalMetas } from '@grafana/faro-core/internal';
 
 import type { TransportItem } from '../..';
+import { isWorker } from '../../utils/worker';
 
 import { registerLegacySampling } from './legacySampling';
 import { type PendingSessionChanges, PrerenderSession } from './prerenderSession';
@@ -208,7 +209,11 @@ export class SessionInstrumentation extends BaseInstrumentation {
   initialize(): void {
     this.logDebug('init session instrumentation');
 
-    const prerendering = (document as Document & { prerendering?: boolean }).prerendering;
+    if (isWorker() && this.config.sessionTracking?.persistent) {
+      this.logWarn('Worker sessions are kept in memory; persistent session storage is unavailable.');
+    }
+
+    const prerendering = (globalThis.document as (Document & { prerendering?: boolean }) | undefined)?.prerendering;
     if (this.config.sessionTracking?.enabled && (prerendering || this.prerenderSession)) {
       // Chromium discards speculative sessionStorage writes on activation.
       this.prerenderSession ??= new PrerenderSession(this.metas, this.transports, (changes) => {

@@ -38,7 +38,9 @@ export function getDefaultOTELInstrumentations(
 
   return [
     new FetchInstrumentation(fetchOpts),
-    new FaroXhrInstrumentation(xhrOpts, { shouldRunFaroDefaults, resolveUserAction }),
+    ...(typeof XMLHttpRequest !== 'undefined'
+      ? [new FaroXhrInstrumentation(xhrOpts, { shouldRunFaroDefaults, resolveUserAction })]
+      : []),
   ];
 }
 function createFetchInstrumentationOptions(
