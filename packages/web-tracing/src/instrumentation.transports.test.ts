@@ -54,15 +54,18 @@ afterEach(() => {
 
 it('resolves a relative collector URL against the location when there is no document base URL', () => {
   // Workers have no document; an empty base URL takes the same fallback path.
-  jest.spyOn(document, 'baseURI', 'get').mockReturnValue('');
-  const fetch = { getConfig: () => ({}), setConfig: jest.fn() };
-  jest.mocked(getDefaultOTELInstrumentations).mockReturnValue([fetch] as any);
-  const { faro } = setup();
-  faro.transports.add(new TestTransport('/telemetry'));
-  expect(fetch.setConfig).toHaveBeenLastCalledWith({
-    ignoreUrls: [/ignored/, '/telemetry', new URL('/telemetry', location.href).href],
-  });
-  jest.restoreAllMocks();
+  const baseUri = jest.spyOn(document, 'baseURI', 'get').mockReturnValue('');
+  try {
+    const fetch = { getConfig: () => ({}), setConfig: jest.fn() };
+    jest.mocked(getDefaultOTELInstrumentations).mockReturnValue([fetch] as any);
+    const { faro } = setup();
+    faro.transports.add(new TestTransport('/telemetry'));
+    expect(fetch.setConfig).toHaveBeenLastCalledWith({
+      ignoreUrls: [/ignored/, '/telemetry', new URL('/telemetry', location.href).href],
+    });
+  } finally {
+    baseUri.mockRestore();
+  }
 });
 
 it('updates both default instrumentations, preserves options and stops listening on destroy', () => {

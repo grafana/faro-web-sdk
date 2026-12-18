@@ -7,7 +7,7 @@ import { MockTransport } from '@grafana/faro-core/src/testUtils';
 import { getWebInstrumentations, initializeFaro } from './index';
 import { __resetConsoleMonitorForTests } from './instrumentations/_internal/monitors/consoleMonitor';
 import { __resetOnunhandledrejectionForTests } from './instrumentations/errors/registerOnunhandledrejection';
-import { SESSION_INACTIVITY_TIME } from './instrumentations/session/sessionManager';
+import { SESSION_EXPIRATION_TIME, SESSION_INACTIVITY_TIME } from './instrumentations/session/sessionManager';
 import { __resetWorkerMemoryStorageForTests } from './utils/webStorage';
 import { isWorker } from './utils/worker';
 
@@ -216,6 +216,22 @@ it('rotates a worker session after inactivity and keeps custom attributes', () =
   expect(faro.api.getSession()?.id).not.toBe(firstSessionId);
   expect(faro.api.getSession()?.attributes).toMatchObject({ worker_name: 'test', previousSession: firstSessionId });
   expect(onSessionChange).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the session of an active worker until the maximum session lifetime', () => {
+  const start = 1_000_000;
+  const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+  const { faro } = initialize();
+  const firstSessionId = faro.api.getSession()?.id;
+  const activityInterval = SESSION_INACTIVITY_TIME - 60_000;
+  for (let elapsed = activityInterval; elapsed < SESSION_EXPIRATION_TIME; elapsed += activityInterval) {
+    now.mockReturnValue(start + elapsed);
+    faro.api.pushEvent(`active-${elapsed}`);
+    expect(faro.api.getSession()?.id).toBe(firstSessionId);
+  }
+  now.mockReturnValue(start + SESSION_EXPIRATION_TIME);
+  faro.api.pushEvent('after-maximum-lifetime');
+  expect(faro.api.getSession()?.id).not.toBe(firstSessionId);
 });
 
 it('keeps custom session attributes when a worker session is reset', () => {
