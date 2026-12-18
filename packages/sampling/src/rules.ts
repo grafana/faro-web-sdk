@@ -6,7 +6,7 @@
 // The rules document is specified in the design doc's Rules schema tab and in grafana/faro
 // under spec/sampling/rules.schema.json. The verdict is `meta.sampling` in the Faro payload.
 
-import { fnv1a64Hex, keyU32, replayRollInput, triggerRollInput } from './key';
+import { fnv1a64Hex, keyU32, replayKeyFraction, triggerKeyFraction } from './key';
 
 // ---------------------------------------------------------------------------------------
 // Document shape
@@ -546,12 +546,12 @@ export interface Verdict {
 
 export interface Decision {
   /** True when an exclusion rule won: nothing is ever sent, nothing is armed. */
-  dropped: boolean;
-  dropRuleId: string | null;
-  baseRuleId: string | null;
-  /** Trigger rules whose scope matched at D. Frozen for the rest of the session. */
-  armed: ParsedRule[];
-  verdict: Verdict;
+  readonly dropped: boolean;
+  readonly dropRuleId: string | null;
+  readonly baseRuleId: string | null;
+  /** Rules armed at the decision point that this platform can evaluate. */
+  readonly armed: readonly ParsedRule[];
+  readonly verdict: Readonly<Verdict>;
 }
 
 /**
@@ -570,56 +570,42 @@ export function decide(doc: ParsedDocument, attributes: Attributes, sessionId: s
   const first = matching.find((r) => r.kind !== 'trigger');
   const triggers = matching.filter((r) => r.kind === 'trigger' && !r.inert);
 
-  const k = keyU32(sessionId);
-  const base: Verdict = {
+  return baseDecision(doc, sessionId, first, triggers);
+}
+
+// Both paths use the same deterministic rolls. Only decide() matches scope.
+function baseDecision(
+  doc: ParsedDocument,
+  sessionId: string,
+  first: ParsedRule | undefined,
+  triggers: ParsedRule[]
+): Decision {
+  const dropped = first?.kind === 'exclusion';
+  const base = first?.kind === 'base_rate' ? first.rule : undefined;
+  const baseRate = base?.baseRate ?? 1;
+  const replayRate = base?.action === 'keep_session_and_replay' ? (base.replayRate ?? 1) : null;
+  const key = keyU32(sessionId);
+  const inBaseSample = !dropped && key / 4294967296 < baseRate;
+  const verdict: Verdict = {
     schema: SAMPLING_SCHEMA_VERSION,
     sessionId,
-    inBaseSample: false,
-    keptBy: null,
+    inBaseSample,
+    keptBy: inBaseSample ? 'sample' : null,
     keptByRule: null,
-    baseRate: 1,
-    replayRate: null,
+    baseRate,
+    replayRate,
     triggerRate: null,
-    replayKept: false,
+    replayKept: inBaseSample && replayRate !== null && replayKeyFraction(sessionId) < replayRate,
     rulesHash: doc.rulesHash,
-    keyU32: k,
+    keyU32: key,
   };
-
-  if (first && first.kind === 'exclusion') {
-    // Nothing is ever sent for a dropped session, so this verdict never leaves the
-    // client; it is returned for the adapter's own bookkeeping.
-    return { dropped: true, dropRuleId: first.rule.id, baseRuleId: null, armed: [], verdict: base };
-  }
-
-  const baseRuleId = first ? first.rule.id : null;
-  const baseRate = first ? first.rule.baseRate! : 1;
-
-  const inBase = k / 4294967296 < baseRate;
-  // Replay is a separate outcome. A base-sampled session records replay when its rule is
-  // keep_session_and_replay, thinned by replayRate on a roll keyed apart from the base one
-  // so the two are independent and the collector can recompute both.
-  let replayKept = false;
-  let replayRate: number | null = null;
-  if (first && first.rule.action === 'keep_session_and_replay') {
-    replayRate = first.rule.replayRate ?? 1;
-    if (inBase) {
-      replayKept = keyU32(replayRollInput(sessionId)) / 4294967296 < replayRate;
-    }
-  }
-  return {
-    dropped: false,
-    dropRuleId: null,
-    baseRuleId,
-    armed: triggers,
-    verdict: {
-      ...base,
-      inBaseSample: inBase,
-      keptBy: inBase ? 'sample' : null,
-      baseRate,
-      replayRate,
-      replayKept,
-    },
-  };
+  return Object.freeze({
+    dropped,
+    dropRuleId: dropped ? first.rule.id : null,
+    baseRuleId: base?.id ?? null,
+    armed: Object.freeze(dropped ? [] : triggers),
+    verdict: Object.freeze(verdict),
+  });
 }
 
 // ---------------------------------------------------------------------------------------
@@ -645,10 +631,11 @@ export interface SerializedSession {
     dropped: boolean;
     dropRuleId: string | null;
     baseRuleId: string | null;
+    /** All ids armed at the decision point, in document order, even if currently unsupported. */
     armedRuleIds: string[];
     verdict: Verdict;
   } | null;
-  /** Rules that have fired, or missed their triggerRate roll, since D. */
+  /** In first-match order, including triggerRate misses. The first passing id determines keptByRule. */
   firedRuleIds: string[];
   /** Events seen before D, still waiting for the decision. */
   pending: SessionEvent[];
@@ -658,7 +645,7 @@ export interface Session {
   readonly sessionId: string;
   /** Null until decide() has run. */
   readonly decision: Decision | null;
-  readonly verdict: Verdict | null;
+  readonly verdict: Readonly<Verdict> | null;
   /** Events seen before D. Resolved at D against the armed set. */
   readonly pending: readonly SessionEvent[];
   /**
@@ -674,151 +661,150 @@ export interface Session {
 }
 
 export function createSession(doc: ParsedDocument, sessionId: string): Session {
-  return buildSession(doc, sessionId, null, [], []);
+  return buildSession(doc, sessionId);
 }
 
-function isSessionEvent(v: unknown): v is SessionEvent {
-  return isRecord(v) && typeof v['type'] === 'string' && isStringMap(v['fields']);
+function copyEvent(event: SessionEvent): SessionEvent {
+  return { type: event.type, fields: { ...event.fields } };
 }
 
-function isVerdict(v: unknown): v is Verdict {
-  if (!isRecord(v)) {
-    return false;
+function rollTrigger(sessionId: string, rule: Rule): Fired | null {
+  const rate = rule.triggerRate;
+  if (rate !== undefined && triggerKeyFraction(sessionId, rule.id) >= rate) {
+    return null;
   }
-  const keptBy = v['keptBy'];
-  const key = v['keyU32'];
-  return (
-    v['schema'] === SAMPLING_SCHEMA_VERSION &&
-    typeof v['sessionId'] === 'string' &&
-    typeof v['inBaseSample'] === 'boolean' &&
-    (keptBy === null || keptBy === 'sample' || keptBy === 'trigger' || keptBy === 'both') &&
-    (v['keptByRule'] === null || typeof v['keptByRule'] === 'string') &&
-    isRate(v['baseRate']) &&
-    (v['replayRate'] === null || isRate(v['replayRate'])) &&
-    (v['triggerRate'] === null || isRate(v['triggerRate'])) &&
-    typeof v['replayKept'] === 'boolean' &&
-    typeof v['rulesHash'] === 'string' &&
-    typeof key === 'number' &&
-    Number.isInteger(key) &&
-    key >= 0 &&
-    key <= 0xffffffff
-  );
+  return { ruleId: rule.id, action: rule.action, triggerRate: rate ?? null };
+}
+
+// Previously captured metadata holds the old verdict. Replace it only when the keep widens.
+function applyFired(decision: Decision, fired: Fired[]): Decision {
+  const first = fired[0];
+  if (!first) {
+    return decision;
+  }
+  const previous = decision.verdict;
+  const replayKept = previous.replayKept || fired.some((f) => f.action === 'keep_session_and_replay');
+  if (previous.keptByRule !== null && previous.replayKept === replayKept) {
+    return decision;
+  }
+  const verdict: Verdict = {
+    ...previous,
+    keptBy: previous.inBaseSample ? 'both' : 'trigger',
+    keptByRule: previous.keptByRule ?? first.ruleId,
+    triggerRate: previous.keptByRule === null ? first.triggerRate : previous.triggerRate,
+    replayKept,
+  };
+  return Object.freeze({ ...decision, verdict: Object.freeze(verdict) });
 }
 
 /**
- * Rebuild a session from serialize() output. The state comes back from browser storage, so
- * nothing in it is trusted. Returns null when it is not in the shape this version writes
- * (the pending events and the verdict's fields are checked), or when a decided session's
- * state was produced by a different rules document (the rulesHash differs). The adapter then
- * starts a fresh session, which re-rolls under the current rules.
- *
- * A session that is not decided yet carries no rulesHash. It restores under the current
- * document, and its pending events are judged by that document at D: nothing was decided
- * under the old one, and the events still happened.
- *
- * A trigger this platform does not support is not re-armed, even if the platform that saved
- * the state had armed it.
+ * Restore only states consistent with serialize(). Before the decision point, pending events
+ * carry over to the current document. Afterwards the document hash and decision are fixed.
+ * Rebuild the expected verdict from the saved choices without re-evaluating scope.
  */
 export function restoreSession(doc: ParsedDocument, state: unknown): Session | null {
   if (!isRecord(state) || state['v'] !== 1 || typeof state['sessionId'] !== 'string') {
     return null;
   }
   const sessionId = state['sessionId'];
-  // A malformed pending event would throw later, inside decide(), and leave the session
-  // decided with its pending events unresolved.
-  const pending: unknown = state['pending'] === undefined ? [] : state['pending'];
-  if (!Array.isArray(pending) || !pending.every(isSessionEvent)) {
-    return null;
-  }
-  const firedRuleIds: unknown = state['firedRuleIds'] === undefined ? [] : state['firedRuleIds'];
-  if (!Array.isArray(firedRuleIds) || !firedRuleIds.every((id: unknown) => typeof id === 'string')) {
-    return null;
-  }
+  const pending = state['pending'];
+  const ids = state['firedRuleIds'];
   const raw = state['decision'];
-  if (raw === null || raw === undefined) {
-    return buildSession(doc, sessionId, null, firedRuleIds as string[], pending as SessionEvent[]);
-  }
-  if (!isRecord(raw) || !isVerdict(raw['verdict']) || !Array.isArray(raw['armedRuleIds'])) {
+  if (!Array.isArray(pending) || !Array.isArray(ids)) {
     return null;
   }
-  const verdict = raw['verdict'];
-  if (verdict.rulesHash !== doc.rulesHash || verdict.sessionId !== sessionId) {
+  if (raw === null) {
+    if (ids.length !== 0) {
+      return null;
+    }
+    const events: SessionEvent[] = [];
+    for (const event of pending) {
+      if (!isRecord(event) || typeof event['type'] !== 'string' || !isStringMap(event['fields'])) {
+        return null;
+      }
+      events.push({ type: event['type'], fields: { ...event['fields'] } });
+    }
+    return buildSession(doc, sessionId, events);
+  }
+  if (pending.length !== 0 || !isRecord(raw) || !Array.isArray(raw['armedRuleIds'])) {
     return null;
   }
-  const byId = new Map(doc.rules.map((r) => [r.rule.id, r]));
-  const armed: ParsedRule[] = [];
-  for (const id of raw['armedRuleIds'] as unknown[]) {
-    const r = typeof id === 'string' ? byId.get(id) : undefined;
-    if (r && r.kind === 'trigger' && !r.inert) {
-      armed.push(r);
+  const saved = raw['verdict'];
+  if (!isRecord(saved) || saved['rulesHash'] !== doc.rulesHash || saved['sessionId'] !== sessionId) {
+    return null;
+  }
+
+  // A scoped exclusion can only have won before the first catch-all.
+  const first = doc.rules.find(
+    (r) => r.kind !== 'trigger' && (r.rule.id === raw['dropRuleId'] || isEmptyScope(r.rule.scope))
+  );
+  // The saved ids must be a subsequence of the document's trigger ids.
+  const armed = new Map<string, ParsedRule>();
+  const armedIds = raw['armedRuleIds'];
+  for (const entry of doc.rules) {
+    if (entry.kind === 'trigger' && entry.rule.id === armedIds[armed.size]) {
+      armed.set(entry.rule.id, entry);
     }
   }
-  const decision: Decision = {
-    dropped: raw['dropped'] === true,
-    dropRuleId: typeof raw['dropRuleId'] === 'string' ? raw['dropRuleId'] : null,
-    baseRuleId: typeof raw['baseRuleId'] === 'string' ? raw['baseRuleId'] : null,
-    armed,
-    verdict: { ...verdict },
-  };
-  return buildSession(doc, sessionId, decision, firedRuleIds as string[], pending as SessionEvent[]);
+  if (armed.size !== armedIds.length) {
+    return null;
+  }
+  // An unsupported trigger cannot fire here. Preserve its history and its id for the next platform.
+  const active = Array.from(armed.values()).filter((r) => !r.inert);
+  const base = baseDecision(doc, sessionId, first, active);
+  if (
+    raw['dropped'] !== base.dropped ||
+    raw['dropRuleId'] !== base.dropRuleId ||
+    raw['baseRuleId'] !== base.baseRuleId ||
+    (base.dropped && armed.size !== 0)
+  ) {
+    return null;
+  }
+
+  const firedIds = new Set<string>();
+  const fired: Fired[] = [];
+  for (const id of ids) {
+    const entry = armed.get(id);
+    if (!entry || firedIds.has(id)) {
+      return null;
+    }
+    firedIds.add(id);
+    const result = rollTrigger(sessionId, entry.rule);
+    if (result) {
+      fired.push(result);
+    }
+  }
+  const decision = applyFired(base, fired);
+  // Compare only known fields and keep the rebuilt verdict. Never forward extra storage properties.
+  for (const key of Object.keys(decision.verdict) as Array<keyof Verdict>) {
+    if (saved[key] !== decision.verdict[key]) {
+      return null;
+    }
+  }
+  return buildSession(doc, sessionId, [], { decision, armedIds: Array.from(armed.keys()), firedIds });
 }
 
 function buildSession(
   doc: ParsedDocument,
   sessionId: string,
-  initialDecision: Decision | null,
-  initialFired: string[],
-  initialPending: SessionEvent[]
+  pending: SessionEvent[] = [],
+  restored?: { decision: Decision; armedIds: string[]; firedIds: Set<string> }
 ): Session {
-  let decision: Decision | null = initialDecision;
-  let verdict: Verdict | null = initialDecision ? initialDecision.verdict : null;
-  const pending: SessionEvent[] = [...initialPending];
-  const firedIds = new Set<string>(initialFired);
+  let decision = restored?.decision ?? null;
+  const firedIds = restored?.firedIds ?? new Set<string>();
 
-  function applyFired(fired: Fired[]): boolean {
-    if (!verdict || decision?.dropped || fired.length === 0) {
-      return false;
-    }
-    const before = JSON.stringify(verdict);
-    for (const f of fired) {
-      // Keep actions are monotonic and union; the first firing rule names keptByRule.
-      if (verdict.keptBy === 'sample') {
-        verdict.keptBy = 'both';
-      } else if (verdict.keptBy === null) {
-        verdict.keptBy = 'trigger';
-      }
-      if (verdict.keptByRule === null) {
-        verdict.keptByRule = f.ruleId;
-        verdict.triggerRate = f.triggerRate;
-      }
-      if (f.action === 'keep_session_and_replay') {
-        verdict.replayKept = true;
-      }
-    }
-    return JSON.stringify(verdict) !== before;
-  }
-
-  function evaluate(event: SessionEvent): Fired[] {
-    if (!decision || decision.dropped) {
-      return [];
-    }
+  function evaluate(armed: readonly ParsedRule[], event: SessionEvent): Fired[] {
     const fired: Fired[] = [];
-    for (const armed of decision.armed) {
-      if (firedIds.has(armed.rule.id)) {
+    for (const { rule } of armed) {
+      if (firedIds.has(rule.id) || !matchTrigger(rule.trigger!, event)) {
         continue;
       }
-      if (!matchTrigger(armed.rule.trigger!, event)) {
-        continue;
+      // Remember misses too. Each matching rule gets one roll per session.
+      firedIds.add(rule.id);
+      const result = rollTrigger(sessionId, rule);
+      if (result) {
+        fired.push(result);
       }
-      const rate = armed.rule.triggerRate;
-      if (rate !== undefined && !(keyU32(triggerRollInput(sessionId, armed.rule.id)) / 4294967296 < rate)) {
-        // Deterministic per (session, rule): a rule that misses its triggerRate roll
-        // misses it for the whole session, so repeated events do not re-roll.
-        firedIds.add(armed.rule.id);
-        continue;
-      }
-      firedIds.add(armed.rule.id);
-      fired.push({ ruleId: armed.rule.id, action: armed.rule.action, triggerRate: rate ?? null });
     }
     return fired;
   }
@@ -829,31 +815,32 @@ function buildSession(
       return decision;
     },
     get verdict() {
-      return verdict;
+      return decision?.verdict ?? null;
     },
     get pending() {
-      return pending;
+      return pending.map(copyEvent);
     },
     observe(event) {
       if (!decision) {
-        pending.push(event);
+        pending.push(copyEvent(event));
         return { fired: [], changed: false };
       }
-      const fired = evaluate(event);
-      return { fired, changed: applyFired(fired) };
+      const fired = evaluate(decision.armed, event);
+      const before = decision;
+      decision = applyFired(decision, fired);
+      return { fired, changed: decision !== before };
     },
     decide(attributes) {
       if (decision) {
         throw new Error('decide() may only run once per session');
       }
       decision = decide(doc, attributes, sessionId);
-      verdict = decision.verdict;
       const fired: Fired[] = [];
       for (const ev of pending) {
-        fired.push(...evaluate(ev));
+        fired.push(...evaluate(decision.armed, ev));
       }
       pending.length = 0;
-      applyFired(fired);
+      decision = applyFired(decision, fired);
       return { decision, fired };
     },
     serialize() {
@@ -865,12 +852,12 @@ function buildSession(
               dropped: decision.dropped,
               dropRuleId: decision.dropRuleId,
               baseRuleId: decision.baseRuleId,
-              armedRuleIds: decision.armed.map((r) => r.rule.id),
+              armedRuleIds: restored ? [...restored.armedIds] : decision.armed.map((r) => r.rule.id),
               verdict: { ...decision.verdict },
             }
           : null,
         firedRuleIds: Array.from(firedIds),
-        pending: pending.map((e) => ({ type: e.type, fields: { ...e.fields } })),
+        pending: pending.map(copyEvent),
       };
     },
   };

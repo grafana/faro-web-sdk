@@ -769,6 +769,129 @@ describe('rates', () => {
 describe('serialize and restore', () => {
   const roundTrip = (s: ReturnType<typeof createSession>) => JSON.parse(JSON.stringify(s.serialize()));
 
+  it('keeps earlier decisions and captured metadata unchanged when a trigger adds replay', () => {
+    const s = createSession(parse(DOC), SID_IN_5);
+    const { decision } = s.decide(acme);
+    const meta = { sampling: s.verdict! };
+    Reflect.set(meta.sampling, 'baseRate', 0);
+    Reflect.set(decision, 'dropped', true);
+    Reflect.set(decision.armed, 'length', 0);
+    expect(s.observe({ type: 'error', fields: {} }).changed).toBe(true);
+    expect(meta.sampling).toMatchObject({ baseRate: 0.05, keptBy: 'sample', replayKept: false });
+    expect(decision.verdict).toEqual(meta.sampling);
+    expect(s.verdict).toMatchObject({ baseRate: 0.05, keptBy: 'both', replayKept: true });
+    expect(s.decision!.verdict).toEqual(s.verdict);
+    expect(roundTrip(s).decision.verdict).toEqual(s.verdict);
+  });
+
+  it('isolates pending events from callers, saved state and the pending getter', () => {
+    const parsed = parse(DOC);
+    const s = createSession(parsed, SID_OUT);
+    const event = { type: 'page_view', fields: { view: '/checkout/pay' } };
+    s.observe(event);
+    event.fields.view = '/edited';
+    const state = s.serialize();
+    const r = restoreSession(parsed, state)!;
+    state.pending[0]!.fields['view'] = '/edited';
+    const pending = r.pending;
+    Reflect.set(r.pending[0]!.fields, 'view', '/edited');
+    Reflect.set(r.pending, 'length', 0);
+    for (const session of [s, r]) {
+      expect(session.decide(acme).decision.verdict.keptByRule).toBe('vip-checkout');
+      expect(session.pending).toEqual([]);
+    }
+    expect(pending[0]!.fields['view']).toBe('/checkout/pay');
+  });
+
+  it('requires all stored fields and keeps pending events separate from decisions', () => {
+    const parsed = parse(DOC);
+    const s = createSession(parsed, SID_OUT);
+    const pending = roundTrip(s);
+    for (const key of ['decision', 'firedRuleIds', 'pending']) {
+      const state = { ...pending };
+      delete state[key];
+      expect(restoreSession(parsed, state)).toBeNull();
+    }
+    expect(restoreSession(parsed, { ...pending, pending: new Array(1) })).toBeNull();
+    expect(restoreSession(parsed, { ...pending, firedRuleIds: ['errors'] })).toBeNull();
+    s.decide(other);
+    expect(restoreSession(parsed, { ...roundTrip(s), pending: [{ type: 'error', fields: {} }] })).toBeNull();
+  });
+
+  it('rejects inconsistent decisions even when individual verdict fields look valid', () => {
+    const parsed = parse(DOC);
+    const s = createSession(parsed, SID_IN_5);
+    s.decide(other);
+    const state = roundTrip(s);
+    const decision = state.decision;
+    const verdict = decision.verdict;
+    for (const patch of [
+      { dropped: 'true' },
+      { dropped: true },
+      { dropRuleId: 'no-bots' },
+      { baseRuleId: 'missing' },
+      { armedRuleIds: ['errors', 'errors'] },
+      { armedRuleIds: ['default-base'] },
+      { armedRuleIds: ['gone'] },
+      { armedRuleIds: [42] },
+      { armedRuleIds: ['checkout-failed', 'errors'] },
+    ]) {
+      expect(restoreSession(parsed, { ...state, decision: { ...decision, ...patch } })).toBeNull();
+    }
+    for (const patch of [
+      { keyU32: verdict.keyU32 + 1 },
+      { baseRate: 0.01 },
+      { replayKept: true },
+      { keptBy: null },
+      { inBaseSample: false, keptBy: null },
+      { triggerRate: 1 },
+      { keptByRule: 'errors' },
+    ]) {
+      expect(
+        restoreSession(parsed, { ...state, decision: { ...decision, verdict: { ...verdict, ...patch } } })
+      ).toBeNull();
+    }
+    for (const ids of [['errors'], ['gone'], ['vip-checkout'], ['errors', 'errors']]) {
+      expect(restoreSession(parsed, { ...state, firedRuleIds: ids })).toBeNull();
+    }
+    verdict.extra = 'from storage';
+    expect(restoreSession(parsed, state)!.verdict).toEqual(s.verdict);
+  });
+
+  it('never restores a drop as a keep or with armed rules', () => {
+    const parsed = parse(DOC);
+    const s = createSession(parsed, SID_OUT);
+    s.decide(bot);
+    const state = roundTrip(s);
+    state.decision.armedRuleIds.push('errors');
+    expect(restoreSession(parsed, state)).toBeNull();
+    state.decision.dropped = 'true';
+    expect(restoreSession(parsed, state)).toBeNull();
+  });
+
+  it('uses the first passing trigger in evaluation order and keeps subsequent replay upgrades', () => {
+    const parsed = parse(
+      doc([
+        { id: 'base', action: 'keep_session', baseRate: 0 },
+        { id: 'replay', action: 'keep_session_and_replay', trigger: { type: 'error' } },
+        { id: 'miss', action: 'keep_session', trigger: { type: 'page_view' }, triggerRate: 0 },
+        { id: 'first', action: 'keep_session', trigger: { type: 'custom_event' } },
+      ])
+    );
+    const s = createSession(parsed, SID_OUT);
+    s.observe({ type: 'page_view', fields: {} });
+    s.decide({});
+    s.observe({ type: 'custom_event', fields: {} });
+    const r = restoreSession(parsed, roundTrip(s))!;
+    expect(r.observe({ type: 'page_view', fields: {} }).fired).toEqual([]);
+    expect(r.observe({ type: 'error', fields: {} }).changed).toBe(true);
+    const state = roundTrip(r);
+    expect(state.firedRuleIds).toEqual(['miss', 'first', 'replay']);
+    expect(restoreSession(parsed, state)!.verdict).toMatchObject({ keptByRule: 'first', replayKept: true });
+    state.decision.verdict.keptByRule = 'replay';
+    expect(restoreSession(parsed, state)).toBeNull();
+  });
+
   it('round-trips a decided session: same verdict, same armed set, fired rules stay fired', () => {
     const parsed = parse(DOC);
     const s = createSession(parsed, SID_OUT);
@@ -920,16 +1043,42 @@ describe('serialize and restore', () => {
     const slow = { type: 'web_vital_threshold', fields: { metric: 'INP', value: '500' } };
     expect(r.observe(slow).fired).toEqual([]);
     expect(r.observe({ type: 'error', fields: { value: 'boom' } }).fired.map((f) => f.ruleId)).toEqual(['errors']);
+    const back = restoreSession(full, roundTrip(r))!;
+    expect(back.observe(slow).fired.map((f) => f.ruleId)).toEqual(['vital']);
+
+    // A previous keep still counts on a platform that cannot evaluate that rule.
+    s.observe(slow);
+    const kept = restoreSession(limited, roundTrip(s))!;
+    expect(kept.verdict!.keptByRule).toBe('vital');
+    expect(kept.serialize()).toEqual(s.serialize());
+    expect(restoreSession(full, roundTrip(kept))!.observe(slow).fired).toEqual([]);
+
+    const neverArmed = createSession(limited, SID_OUT);
+    neverArmed.decide(chrome);
+    expect(restoreSession(full, roundTrip(neverArmed))!.observe(slow).fired).toEqual([]);
   });
 
-  it('drops armed rule ids the document no longer has, instead of failing', () => {
-    const parsed = parse(DOC);
-    const s = createSession(parsed, SID_OUT);
-    s.decide(other);
-    const state = roundTrip(s);
-    state.decision.armedRuleIds.push('gone', 42);
-    const r = restoreSession(parsed, state)!;
-    expect(r.decision!.armed.map((x) => x.rule.id)).toEqual(['errors', 'checkout-failed']);
+  it('matches uninterrupted sessions across repeated restores, trigger misses and platform changes', () => {
+    const rules = doc([
+      { id: 'base', action: 'keep_session_and_replay', baseRate: 0.5, replayRate: 0.5 },
+      { id: 'view', action: 'keep_session', trigger: { type: 'page_view' }, triggerRate: 0.5 },
+      { id: 'errors', action: 'keep_session_and_replay', trigger: { type: 'error' }, triggerRate: 0.5 },
+    ]);
+    const full = parse(rules);
+    const limited = parse(rules, new Set(['error']));
+    for (let i = 0; i < 64; i++) {
+      const control = createSession(full, 'session' + i);
+      let session = createSession(full, control.sessionId);
+      for (const target of [control, session]) {
+        target.observe({ type: 'page_view', fields: {} });
+        target.decide({});
+      }
+      session = restoreSession(limited, roundTrip(session))!;
+      const error = { type: 'error', fields: {} };
+      expect(session.observe(error)).toEqual(control.observe(error));
+      session = restoreSession(full, roundTrip(session))!;
+      expect(session.serialize()).toEqual(control.serialize());
+    }
   });
 
   it('serialize() returns copies, so mutating the result does not touch the session', () => {

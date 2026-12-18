@@ -88,11 +88,21 @@ which is not this one.
   `replayKept` becomes true on any `keep_session_and_replay`.
 - Rates are in [0, 1]. `baseRate: 0` means triggers only; `triggerRate: 0` never fires; `replayRate: 0` records no
   replay from the base rate.
-- `serialize()` / `restoreSession()`: a restored session keeps its verdict, armed set, fired rules and pending events.
-  A decided session whose state came from a different rules document (`rulesHash` differs) restores as `null`, and so
-  does state that is not in the shape `serialize()` writes. A session that is not decided yet carries no hash: it
-  restores under the current document, and its pending events are judged by that document at D. A trigger the current
-  platform does not support is not re-armed.
+- Decisions and verdicts are frozen snapshots. Read `session.verdict` again after a trigger to get the new verdict.
+  Copy it before handing it to a hook that can edit metadata. Pending events are copied on input and on read.
+
+## Saving and restoring a session
+
+Persist the output of `session.serialize()` intact. Before the decision point, pending events carry over to the
+current document even if the rules change. Afterwards, `restoreSession()` checks the document hash and rebuilds
+the expected verdict from the original session id and saved rule choices. It never evaluates scope again.
+Missing fields, invalid rule ids, an inconsistent verdict or a changed document after the decision return `null`.
+Start a fresh session in that case.
+
+- `armedRuleIds` records the rules armed at the decision point in document order. A platform skips unsupported
+  triggers but preserves their ids and earlier results when saving, so a later platform can use them again.
+- `firedRuleIds` records each matching rule once in the order it first matched, including `triggerRate` misses.
+  The first passing rule determines `keptByRule` and `triggerRate`. A later match can still add replay.
 
 ## Not here
 
