@@ -75,8 +75,8 @@ which is not this one.
 - Use plain JSON data. `parse()` and `canonicalize()` throw `RuleDocumentError` for invalid inputs such as a
   `Map`, a sparse array, a non-finite number or an unpaired surrogate. Optional properties set to `undefined`
   are omitted from the hash. Every value in `scope` and `match` must be a string.
-- `parse()` works on a private, frozen copy of the document, and what it returns is frozen too. Editing the object you
-  passed in, or the parsed document, changes nothing; parse again to pick up a change.
+- `parse()` copies the document's own properties into frozen records without prototypes. Changes to the original
+  document or to `Object.prototype` cannot change which rules fire. Parse again to pick up a change.
 - Unknown trigger types are inert with a warning, not errors. A `web_vital_threshold` whose `match.threshold` is not a
   finite number is a parse error: `Number('200ms')` is NaN, and a NaN threshold would fire on every event. An event
   whose `value` is missing, blank or not a number never fires.
@@ -96,7 +96,8 @@ which is not this one.
 Persist the output of `session.serialize()` intact. Before the decision point, pending events carry over to the
 current document even if the rules change. Afterwards, `restoreSession()` checks the document hash and rebuilds
 the expected verdict from the original session id and saved rule choices. It never evaluates scope again.
-Missing fields, invalid rule ids, an inconsistent verdict or a changed document after the decision return `null`.
+All required fields must be present on the saved objects themselves. Missing or inherited fields, holes in arrays,
+invalid rule ids, an inconsistent verdict or a changed document after the decision return `null`.
 Start a fresh session in that case.
 
 - `armedRuleIds` records the rules armed at the decision point in document order. A platform skips unsupported

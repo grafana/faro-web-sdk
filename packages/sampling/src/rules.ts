@@ -99,14 +99,55 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) {
     return false;
   }
-  // Object.prototype can belong to another frame. An enumerable field on a
-  // custom prototype (for example an inherited scope) would be lost on copy.
   const proto = Object.getPrototypeOf(v);
-  return proto === null || (Object.getPrototypeOf(proto) === null && Object.keys(proto).length === 0);
+  if (proto === null || proto === Object.prototype) {
+    return true;
+  }
+  // Another frame has its own Object.prototype. Identify it by its native
+  // constructor, independently of any helpers installed by the host page.
+  const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor')?.value;
+  return (
+    Object.getPrototypeOf(proto) === null &&
+    typeof ctor === 'function' &&
+    ctor.prototype === proto &&
+    Function.prototype.toString.call(ctor) === Function.prototype.toString.call(Object)
+  );
+}
+
+function hasOwn(value: object, key: string | number): boolean {
+  return Object.prototype.hasOwnProperty.call(value, key);
+}
+
+function hasFields(value: unknown, keys: string[]): value is Record<string, unknown> {
+  return isRecord(value) && keys.every((key) => hasOwn(value, key));
+}
+
+function isDenseArray(value: unknown): value is unknown[] {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    if (!hasOwn(value, i)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isStringMap(v: unknown): v is Record<string, string> {
   return isRecord(v) && Object.keys(v).every((k) => typeof v[k] === 'string');
+}
+
+// An inherited string glob would disappear on copy, potentially turning a filter
+// into a catch-all. Inspect descriptors so we never invoke an inherited getter.
+function hasInheritedGlob(map: Record<string, unknown>): boolean {
+  const proto = Object.getPrototypeOf(map);
+  return (
+    proto !== null &&
+    Object.keys(proto).some(
+      (key) => !hasOwn(map, key) && typeof Object.getOwnPropertyDescriptor(proto, key)?.value === 'string'
+    )
+  );
 }
 
 function isEmptyScope(scope: Record<string, string> | undefined): boolean {
@@ -155,26 +196,25 @@ function snapshot(value: unknown, ancestors = new Set<object>()): unknown {
     if (Array.isArray(value)) {
       const items: unknown[] = [];
       for (let i = 0; i < value.length; i++) {
-        if (!Object.prototype.hasOwnProperty.call(value, i)) {
+        if (!hasOwn(value, i)) {
           throw new RuleDocumentError('sparse array in rule document');
         }
         items.push(snapshot(value[i], ancestors));
       }
       return Object.freeze(items);
     }
-    const out: Record<string, unknown> = {};
+    // Freezing an ordinary object still lets later changes to Object.prototype
+    // supply missing fields. A null prototype also keeps __proto__ an ordinary key.
+    const out: Record<string, unknown> = Object.create(null);
     for (const key of Object.keys(value)) {
       checkUnicode(key);
       const field = value[key];
+      if ((key === 'scope' || key === 'match') && isRecord(field) && hasInheritedGlob(field)) {
+        throw new RuleDocumentError(`inherited glob in ${key}`);
+      }
       // Keep undefined until the string-map checks. Silently omitting the
       // last invalid glob in a scope would make that scope match everyone.
-      // defineProperty, so a key named __proto__ stays an ordinary own property.
-      Object.defineProperty(out, key, {
-        value: field === undefined ? undefined : snapshot(field, ancestors),
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
+      out[key] = field === undefined ? undefined : snapshot(field, ancestors);
     }
     return Object.freeze(out);
   } finally {
@@ -187,12 +227,7 @@ function snapshot(value: unknown, ancestors = new Set<object>()): unknown {
  * are not fields, and neither is a value that is not a string. A missing map has no fields.
  */
 function ownString(map: Record<string, string> | undefined, key: string): string | undefined {
-  if (
-    typeof map !== 'object' ||
-    map === null ||
-    Array.isArray(map) ||
-    !Object.prototype.hasOwnProperty.call(map, key)
-  ) {
+  if (typeof map !== 'object' || map === null || Array.isArray(map) || !hasOwn(map, key)) {
     return undefined;
   }
   const v: unknown = map[key];
@@ -388,12 +423,12 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
  * explicit forms before canonicalising. Only these two fields; nothing else is rewritten.
  */
 export function normalizeDocument(input: Record<string, unknown>): Record<string, unknown> {
-  const rawRules = input['rules'];
+  const rawRules = hasOwn(input, 'rules') ? input['rules'] : undefined;
   const rules = (Array.isArray(rawRules) ? rawRules : []).map((r: unknown) => {
     if (!isRecord(r)) {
       return r;
     }
-    const out: Record<string, unknown> = { ...r };
+    const out: Record<string, unknown> = Object.assign(Object.create(null), r);
     if (out['trigger'] === null) {
       delete out['trigger'];
     }
@@ -703,14 +738,18 @@ function applyFired(decision: Decision, fired: Fired[]): Decision {
  * Rebuild the expected verdict from the saved choices without re-evaluating scope.
  */
 export function restoreSession(doc: ParsedDocument, state: unknown): Session | null {
-  if (!isRecord(state) || state['v'] !== 1 || typeof state['sessionId'] !== 'string') {
+  if (
+    !hasFields(state, ['v', 'sessionId', 'pending', 'firedRuleIds', 'decision']) ||
+    state['v'] !== 1 ||
+    typeof state['sessionId'] !== 'string'
+  ) {
     return null;
   }
   const sessionId = state['sessionId'];
   const pending = state['pending'];
   const ids = state['firedRuleIds'];
   const raw = state['decision'];
-  if (!Array.isArray(pending) || !Array.isArray(ids)) {
+  if (!isDenseArray(pending) || !isDenseArray(ids)) {
     return null;
   }
   if (raw === null) {
@@ -719,18 +758,26 @@ export function restoreSession(doc: ParsedDocument, state: unknown): Session | n
     }
     const events: SessionEvent[] = [];
     for (const event of pending) {
-      if (!isRecord(event) || typeof event['type'] !== 'string' || !isStringMap(event['fields'])) {
+      if (!hasFields(event, ['type', 'fields']) || typeof event['type'] !== 'string' || !isStringMap(event['fields'])) {
         return null;
       }
       events.push({ type: event['type'], fields: { ...event['fields'] } });
     }
     return buildSession(doc, sessionId, events);
   }
-  if (pending.length !== 0 || !isRecord(raw) || !Array.isArray(raw['armedRuleIds'])) {
+  if (
+    pending.length !== 0 ||
+    !hasFields(raw, ['armedRuleIds', 'verdict', 'dropRuleId', 'baseRuleId', 'dropped']) ||
+    !isDenseArray(raw['armedRuleIds'])
+  ) {
     return null;
   }
   const saved = raw['verdict'];
-  if (!isRecord(saved) || saved['rulesHash'] !== doc.rulesHash || saved['sessionId'] !== sessionId) {
+  if (
+    !hasFields(saved, ['rulesHash', 'sessionId']) ||
+    saved['rulesHash'] !== doc.rulesHash ||
+    saved['sessionId'] !== sessionId
+  ) {
     return null;
   }
 
@@ -764,6 +811,9 @@ export function restoreSession(doc: ParsedDocument, state: unknown): Session | n
   const firedIds = new Set<string>();
   const fired: Fired[] = [];
   for (const id of ids) {
+    if (typeof id !== 'string') {
+      return null;
+    }
     const entry = armed.get(id);
     if (!entry || firedIds.has(id)) {
       return null;
@@ -777,7 +827,7 @@ export function restoreSession(doc: ParsedDocument, state: unknown): Session | n
   const decision = applyFired(base, fired);
   // Compare only known fields and keep the rebuilt verdict. Never forward extra storage properties.
   for (const key of Object.keys(decision.verdict) as Array<keyof Verdict>) {
-    if (saved[key] !== decision.verdict[key]) {
+    if (!hasOwn(saved, key) || saved[key] !== decision.verdict[key]) {
       return null;
     }
   }

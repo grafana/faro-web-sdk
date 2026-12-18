@@ -63,6 +63,52 @@ const doc = (rules: unknown[]) => ({ schema: SCHEMA, rules });
 const rejects = (rules: unknown[], re: RegExp) => expect(() => parse(doc(rules))).toThrow(re);
 
 describe('parse', () => {
+  it('ignores enumerable helpers on the host and foreign Object prototypes', () => {
+    const expected = parse(DOC);
+    const s = createSession(expected, SID_OUT);
+    s.decide(other);
+    const state = s.serialize();
+    const foreign = runInNewContext('Object.prototype.helper = () => 1; JSON.parse(input)', {
+      input: JSON.stringify({ document: DOC, state }),
+    });
+    expect(parse(foreign.document).rulesHash).toBe(expected.rulesHash);
+    expect(restoreSession(expected, foreign.state)?.serialize()).toEqual(state);
+    Object.defineProperty(Object.prototype, 'samplingTestHelper', {
+      configurable: true,
+      enumerable: true,
+      value: () => 1,
+    });
+    try {
+      const parsed = parse(DOC);
+      expect(parsed.rulesHash).toBe(expected.rulesHash);
+      expect(decide(parsed, bot, SID_OUT).dropped).toBe(true);
+      expect(restoreSession(parsed, state)?.serialize()).toEqual(state);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, 'samplingTestHelper');
+    }
+  });
+
+  it('keeps frozen rules independent of prototype changes after parsing', () => {
+    const drop = parse(doc([{ id: 'all', action: 'drop' }]));
+    const errors = parse(doc([{ id: 'errors', action: 'keep_session', trigger: { type: 'error' } }]));
+    const s = createSession(errors, SID_OUT);
+    s.decide({});
+    try {
+      Object.defineProperty(Object.prototype, 'scope', { configurable: true, value: { role: 'bot' } });
+      Object.defineProperty(Object.prototype, 'triggerRate', { configurable: true, writable: true, value: 0 });
+      Object.defineProperty(Object.prototype, 'match', { configurable: true, value: { value: 'never' } });
+      expect(decide(drop, {}, SID_OUT).dropped).toBe(true);
+      expect(s.observe({ type: 'error', fields: {} }).fired).toEqual([
+        { ruleId: 'errors', action: 'keep_session', triggerRate: null },
+      ]);
+      expect(s.verdict?.rulesHash).toBe(errors.rulesHash);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, 'scope');
+      Reflect.deleteProperty(Object.prototype, 'triggerRate');
+      Reflect.deleteProperty(Object.prototype, 'match');
+    }
+  });
+
   it('rejects scopes and matches that would become catch-alls when copied', () => {
     const drop = { id: 'bots', action: 'drop' };
     const parent = Object.assign(Object.create(null), { scope: { role: 'bot' } });
@@ -768,6 +814,37 @@ describe('rates', () => {
 
 describe('serialize and restore', () => {
   const roundTrip = (s: ReturnType<typeof createSession>) => JSON.parse(JSON.stringify(s.serialize()));
+
+  it('requires own properties at every level of stored state', () => {
+    const parsed = parse(DOC);
+    const s = createSession(parsed, SID_OUT);
+    s.observe({ type: 'error', fields: {} });
+    const pending = s.serialize();
+    s.decide(other);
+    const decided = s.serialize();
+    for (const [state, path] of [
+      [pending, 'decision'],
+      [pending, 'pending.0.type'],
+      [pending, 'pending.0.fields'],
+      [decided, 'decision.dropRuleId'],
+      [decided, 'decision.verdict.baseRate'],
+      [decided, 'decision.armedRuleIds.0'],
+      [decided, 'firedRuleIds.0'],
+    ] as const) {
+      const inherited = runInNewContext(
+        `
+        const state = JSON.parse(input);
+        const key = parts.pop();
+        const target = parts.reduce((obj, part) => obj[part], state);
+        Object.defineProperty(Object.getPrototypeOf(target), key, { value: target[key] });
+        delete target[key];
+        state;
+      `,
+        { input: JSON.stringify(state), parts: path.split('.') }
+      );
+      expect(restoreSession(parsed, inherited)).toBeNull();
+    }
+  });
 
   it('keeps earlier decisions and captured metadata unchanged when a trigger adds replay', () => {
     const s = createSession(parse(DOC), SID_IN_5);
