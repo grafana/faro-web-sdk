@@ -37,6 +37,23 @@ The default `promiseBuffer.add()` shares admission and concurrency with delivery
 directly through that API run once; transport requests use the retry policy. Custom buffer replacements
 and decorators retain their own outer scheduling so waiting for delivery cannot deadlock their worker.
 
+### Replay-critical retention during extended backoff
+
+Batches containing session recording events (`faro.session_recording.*`) are classified internally as
+replay-critical without altering their collector payload. While standalone ordinary logs, measurements,
+traces, and non-replay events retain their existing best-effort behavior, replay-critical batches use
+dedicated request (`maxRequests`, default `50`) and transmitted byte (`maxBytes`, default `5 MiB`)
+buffer bounds plus a bounded retry horizon (`maxRetryDurationMs`, default `120000 ms`, `maxAttempts`,
+default `15`).
+
+During HTTP `429` rate limiting or a `Retry-After` window within the replay retry horizon, the rejected
+replay batch and subsequent replay-critical batches are retained in memory until the backoff window
+clears while ordinary telemetry continues unaffected. Short non-rate-limit retries remain compatible
+with concurrent delivery. When a replay batch exceeds its buffer bounds, attempt limit, or retry
+horizon, the transport releases its reservation and emits an explicit payload-free exhaustion outcome
+(`ReplayDeliveryExhaustion`) through internal error logging and the optional
+`replayRetention.onExhausted` callback.
+
 ## Transports SDK
 
 The transports SDK is the internal handler for the transports component. It is responsible for keeping track of the
