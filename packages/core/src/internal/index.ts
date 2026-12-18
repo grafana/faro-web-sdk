@@ -8,5 +8,6 @@ export type {
   SessionCreatedEvent,
   SessionCreatedReason,
   SessionSamplingState,
+  SessionSamplingView,
   SamplingOutcome,
 } from './metas';

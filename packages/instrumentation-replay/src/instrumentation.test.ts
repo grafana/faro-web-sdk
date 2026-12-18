@@ -6,6 +6,7 @@ import {
   type TransportBody,
   type TransportItem,
 } from '@grafana/faro-core';
+import { getInternalMetas } from '@grafana/faro-core/internal';
 import { mockConfig } from '@grafana/faro-core/src/testUtils';
 import { EventType } from '@grafana/rrweb-types';
 
@@ -86,6 +87,45 @@ describe('ReplayInstrumentation', () => {
     inst.initialize();
     return inst;
   }
+
+  it.each([
+    ['pending', 'kept', 1, false],
+    ['dropped', 'kept', 1, false],
+    ['kept', 'pending', 1, false],
+    ['kept', 'dropped', 1, false],
+    ['kept', 'kept', 0, true],
+    ['kept', undefined, 0, false],
+  ] as const)('checks RUM %s and Replay %s at rate %d', (outcome, replay, samplingRate, expected) => {
+    const faro = initializeFaro(mockConfig());
+    faro.api.setSession({ id: 'a', attributes: { isSampled: 'true' } });
+    getInternalMetas(faro.metas).notifySessionCreated({ sessionId: 'a', sampling: { outcome, replay } }, 'start');
+    instrumentation = new ReplayInstrumentation({ samplingRate });
+    faro.instrumentations.add(instrumentation);
+    // The mixed-version suite also runs these cases against Core without the live subscription.
+    const supportsOverride = typeof getInternalMetas(faro.metas).addSessionSamplingListener === 'function';
+    expect(mockRecord).toHaveBeenCalledTimes(expected && supportsOverride ? 1 : 0);
+  });
+
+  it('reads legacy metadata with an older Core that has no sampling subscription', () => {
+    const faro = initializeFaro(mockConfig());
+    const internal = getInternalMetas(faro.metas);
+    Reflect.deleteProperty(internal, 'addSessionSamplingListener');
+    faro.api.setSession({ id: 'old', attributes: { isSampled: 'true' } });
+    instrumentation = new ReplayInstrumentation();
+    faro.instrumentations.add(instrumentation);
+    expect(mockRecord).toHaveBeenCalledTimes(1);
+  });
+
+  it('respects rate zero for a stored Replay keep with an older Core', () => {
+    const faro = initializeFaro(mockConfig());
+    const internal = getInternalMetas(faro.metas);
+    Reflect.deleteProperty(internal, 'addSessionSamplingListener');
+    faro.api.setSession({ id: 'old' });
+    internal.notifySessionCreated({ sessionId: 'old', sampling: { outcome: 'kept', replay: 'kept' } }, 'resume');
+    instrumentation = new ReplayInstrumentation({ samplingRate: 0 });
+    faro.instrumentations.add(instrumentation);
+    expect(mockRecord).not.toHaveBeenCalled();
+  });
 
   describe('constructor', () => {
     it('should have correct name and version', () => {

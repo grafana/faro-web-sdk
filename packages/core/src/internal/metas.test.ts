@@ -1,3 +1,4 @@
+import type { UserActionInternalInterface } from '../api';
 import * as publicAPI from '../index';
 import { initializeFaro } from '../initialize';
 import type { Metas } from '../metas';
@@ -22,6 +23,11 @@ describe('internal metas', () => {
       'addSessionCreatedListener',
       'notifySessionCreated',
       'getSessionSamplingState',
+      'getSessionSamplingView',
+      'setSessionSamplingView',
+      'addSessionSamplingListener',
+      'captureActionItem',
+      'flushActionItems',
     ];
 
     for (const key of internalKeys) {
@@ -52,6 +58,27 @@ describe('internal metas', () => {
     drop();
     api.pushEvent('plain');
     expect(transport.items).toHaveLength(2);
+  });
+
+  it('enriches a copied item after approval and does not send twice', () => {
+    const transport = new MockTransport();
+    const { api, metas } = initializeFaro(mockConfig({ transports: [transport] }));
+    const internal = getInternalMetas(metas);
+    internal.setInterceptor(
+      (item, next) => {
+        next({ ...item, payload: { ...item.payload } });
+        next(item);
+      },
+      { interceptUserActions: true }
+    );
+    const action = api.startUserAction('submit') as UserActionInternalInterface;
+    api.pushEvent('clicked');
+    expect(transport.items).toHaveLength(0);
+    action.end();
+    internal.flushActionItems();
+    const clicked = transport.items.filter((item) => 'name' in item.payload && item.payload.name === 'clicked');
+    expect(clicked).toHaveLength(1);
+    expect(clicked[0]?.payload).toMatchObject({ action: { name: 'submit' } });
   });
 
   it('notifies session creation listeners and removes them', () => {

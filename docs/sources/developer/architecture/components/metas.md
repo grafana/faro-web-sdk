@@ -152,6 +152,19 @@ Properties
 - `id` - the name of the browser
 - `attributes` - a key-value object with additional attributes about the session
 
+#### Internal session sampling
+
+The Web SDK still uses the configured session sampler. A private adapter can take ownership
+before the first session notification. Its view lets Replay react to a decision change without
+a new session ID or a second lifecycle event. The session ID and original start time identify
+the owner. Pending observations belong to the tab and stay out of the shared session record.
+
+If another tab changes that record, the adapter's `adopt` callback receives the stored state
+and any competing local snapshot. Returning the stored state's view accepts it without a write.
+Returning `{ retry }` requests one repair after the SDK checks the owner and stored state again.
+Declining suppresses local telemetry and Replay until a compatible record is accepted, even
+if the tab previously kept the session. It leaves the shared decision untouched.
+
 ### User
 
 The `user` meta ties signals with a specific user. It is not required but it can be provided during initialization, or
