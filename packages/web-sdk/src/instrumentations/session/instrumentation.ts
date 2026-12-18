@@ -7,15 +7,20 @@ import {
   VERSION,
 } from '@grafana/faro-core';
 import type { BeforeSendHook, Config, Meta, MetaSession } from '@grafana/faro-core';
-import { getInternalMetas } from '@grafana/faro-core/internal';
 
 import type { TransportItem } from '../..';
 
 import { registerLegacySampling } from './legacySampling';
 import { type PendingSessionChanges, PrerenderSession } from './prerenderSession';
+import { registerSamplingAdapter, type SessionSampling } from './samplingAdapter';
 import { type FaroUserSession, getSessionManagerByConfig } from './sessionManager';
+import { createSessionManager } from './sessionManager/createSessionManager';
 import { PersistentSessionsManager } from './sessionManager/PersistentSessionsManager';
-import { createUserSessionObject, isUserSessionValid } from './sessionManager/sessionManagerUtils';
+import {
+  createUserSessionObject,
+  isUserSessionValid,
+  notifySessionCreated,
+} from './sessionManager/sessionManagerUtils';
 import type { SessionManager } from './sessionManager/types';
 
 type LifecycleType = typeof EVENT_SESSION_RESUME | typeof EVENT_SESSION_START;
@@ -34,7 +39,7 @@ export class SessionInstrumentation extends BaseInstrumentation {
   private beforeSendHook: BeforeSendHook | undefined;
   private sessionStartListener: ((meta: Meta) => void) | undefined;
   private prerenderSession: PrerenderSession | undefined;
-  private removeLegacySampling: (() => void) | undefined;
+  private removeSession: (() => void) | undefined;
 
   private sendSessionStartEvent(meta: Meta): void {
     const session = meta.session;
@@ -62,13 +67,14 @@ export class SessionInstrumentation extends BaseInstrumentation {
   private createInitialSession(
     SessionManager: SessionManager,
     sessionsConfig: Required<Config>['sessionTracking'],
+    sampling?: SessionSampling,
     pendingChanges?: PendingSessionChanges
   ): {
     initialSession: FaroUserSession;
     lifecycleType: LifecycleType;
   } {
     const pendingSession = pendingChanges?.session;
-    let storedUserSession: FaroUserSession | null = SessionManager.fetchUserSession();
+    let storedUserSession: FaroUserSession | null = (sampling?.storage ?? SessionManager).fetchUserSession();
 
     if (sessionsConfig.persistent && sessionsConfig.maxSessionPersistenceTime && storedUserSession) {
       const now = dateNow();
@@ -84,12 +90,13 @@ export class SessionInstrumentation extends BaseInstrumentation {
     let lifecycleType: LifecycleType;
     let initialSession: FaroUserSession;
     const hasValidStoredSession = isUserSessionValid(storedUserSession);
-
-    if (
+    const candidate =
       !pendingChanges?.reset &&
       hasValidStoredSession &&
-      (!pendingSession?.id || pendingSession.id === storedUserSession?.sessionId)
-    ) {
+      (!pendingSession?.id || pendingSession.id === storedUserSession?.sessionId);
+    const restart = candidate && sampling?.resume(storedUserSession!) === 'restart';
+
+    if (candidate && !restart) {
       const sessionId = storedUserSession?.sessionId;
 
       initialSession = createUserSessionObject(
@@ -126,7 +133,7 @@ export class SessionInstrumentation extends BaseInstrumentation {
     } else {
       initialSession = createUserSessionObject(
         {
-          sessionId: pendingChanges?.reset ? undefined : (pendingSession?.id ?? sessionsConfig.session?.id),
+          sessionId: restart || pendingChanges?.reset ? undefined : (pendingSession?.id ?? sessionsConfig.session?.id),
         },
         this
       );
@@ -135,7 +142,7 @@ export class SessionInstrumentation extends BaseInstrumentation {
       // A pending reset or replacement inherits the session it would have updated
       // after normal initialization, including overrides read from storage at activation.
       const storedOverrides =
-        pendingChanges && hasValidStoredSession ? storedUserSession?.sessionMeta?.overrides : undefined;
+        pendingChanges && !restart && hasValidStoredSession ? storedUserSession?.sessionMeta?.overrides : undefined;
       const overrides = storedOverrides
         ? { ...sessionsConfig.session?.overrides, ...storedOverrides }
         : sessionsConfig.session?.overrides;
@@ -180,15 +187,15 @@ export class SessionInstrumentation extends BaseInstrumentation {
     return { initialSession, lifecycleType };
   }
 
-  private registerBeforeSendHook(recordActivity: (sessionId: string) => void) {
+  private registerBeforeSendHook(recordLegacyActivity?: (sessionId: string) => void) {
     this.beforeSendHook = (item) => {
       // config.beforeSend runs before this hook. Keep session activity recording.
       const sessionId = item.meta.session?.id;
-      if (sessionId && !this.transports.isPaused()) {
-        recordActivity(sessionId);
+      if (recordLegacyActivity && sessionId && !this.transports.isPaused()) {
+        recordLegacyActivity(sessionId);
       }
       const attributes = item.meta.session?.attributes;
-      if (attributes?.['isSampled'] !== 'true') {
+      if (recordLegacyActivity && attributes?.['isSampled'] !== 'true') {
         return null;
       }
 
@@ -227,27 +234,30 @@ export class SessionInstrumentation extends BaseInstrumentation {
     if (sessionTrackingConfig?.enabled) {
       const SessionManager = getSessionManagerByConfig(sessionTrackingConfig);
 
-      const sessionManager = new SessionManager(this);
-      this.removeLegacySampling = registerLegacySampling(this);
+      const sampling = registerSamplingAdapter(this, SessionManager, (id) => sessionManager.recordActivity(id));
+      const removeSampling = sampling?.destroy ?? registerLegacySampling(this);
+      const sessionManager = createSessionManager(SessionManager, this, sampling);
+      this.removeSession = () => {
+        sessionManager.destroy();
+        removeSampling();
+      };
       this.isAdoptingSession = sessionManager.isAdopting;
-      this.registerBeforeSendHook(sessionManager.recordActivity);
+      this.registerBeforeSendHook(sampling ? undefined : sessionManager.recordActivity);
 
       const { initialSession, lifecycleType } = this.createInitialSession(
         SessionManager,
         sessionTrackingConfig,
+        sampling,
         pendingChanges
       );
 
-      getInternalMetas(this.metas).notifySessionCreated(
-        initialSession,
-        lifecycleType === EVENT_SESSION_RESUME ? 'resume' : 'start'
-      );
-      SessionManager.storeUserSession(initialSession);
-
-      const initialSessionMeta = initialSession.sessionMeta;
-
-      this.notifiedSession = initialSessionMeta;
-      this.api.setSession(initialSessionMeta);
+      // A declined resume must still be able to adopt a compatible owner later.
+      const reason = lifecycleType === EVENT_SESSION_RESUME ? 'resume' : 'start';
+      if (!sampling?.blocked() && notifySessionCreated(this, initialSession, reason, sampling)) {
+        (sampling?.storage ?? SessionManager).storeUserSession(initialSession);
+        this.notifiedSession = initialSession.sessionMeta;
+        this.api.setSession(initialSession.sessionMeta);
+      }
       this.captureListener = () => {
         if (!this.transports.isPaused()) {
           sessionManager.updateSession({ refreshActivity: false });
@@ -255,12 +265,8 @@ export class SessionInstrumentation extends BaseInstrumentation {
       };
       this.metas.addCaptureListener?.(this.captureListener);
 
-      if (lifecycleType === EVENT_SESSION_START) {
-        this.api.pushEvent(EVENT_SESSION_START, {}, undefined, { skipDedupe: true });
-      }
-
-      if (lifecycleType === EVENT_SESSION_RESUME) {
-        this.api.pushEvent(EVENT_SESSION_RESUME, {}, undefined, { skipDedupe: true });
+      if (!sampling?.blocked()) {
+        this.api.pushEvent(lifecycleType, {}, undefined, { skipDedupe: true });
       }
     }
 
@@ -269,8 +275,8 @@ export class SessionInstrumentation extends BaseInstrumentation {
   }
 
   destroy(): void {
-    this.removeLegacySampling?.();
-    this.removeLegacySampling = undefined;
+    this.removeSession?.();
+    this.removeSession = undefined;
     // Keep pending API writes if this instance is readded before they are applied.
     this.prerenderSession?.destroy();
     if (this.captureListener) {
