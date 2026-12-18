@@ -117,6 +117,9 @@ explicitly with `pauseRecording()` and `resumeRecording()`. Resuming starts a
 new rrweb recording with a fresh DOM checkpoint. An explicitly paused recording
 stays paused until `resumeRecording()` is called.
 
+Recording also pauses while the tab is hidden and resumes with a fresh DOM
+checkpoint when the tab is visible again, unless it was paused explicitly.
+
 #### Sub-sampling example
 
 ```typescript

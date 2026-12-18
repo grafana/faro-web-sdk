@@ -2000,6 +2000,101 @@ describe('ReplayInstrumentation', () => {
     });
   });
 
+  describe('visibility change', () => {
+    let visibilityState: DocumentVisibilityState;
+
+    function setVisibility(state: DocumentVisibilityState): void {
+      visibilityState = state;
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      visibilityState = 'visible';
+      jest.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibilityState);
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('should pause recording when the tab is hidden', () => {
+      const stopFn = jest.fn();
+      mockRecord.mockReturnValue(stopFn);
+
+      instrumentation = initSampled({ inactivityThresholdMs: 0 });
+      setVisibility('hidden');
+
+      expect(stopFn).toHaveBeenCalled();
+      expect(instrumentation['isPaused']).toBe(true);
+      expect(mockPushEvent).toHaveBeenCalledWith('faro.session_recording.paused', {
+        recording_id: expect.any(String),
+      });
+    });
+
+    it('should resume recording with a fresh checkpoint when the tab is visible again', () => {
+      mockRecord.mockReturnValue(jest.fn());
+
+      instrumentation = initSampled({ inactivityThresholdMs: 0 });
+      setVisibility('hidden');
+      setVisibility('visible');
+
+      expect(instrumentation['isPaused']).toBe(false);
+      expect(mockRecord).toHaveBeenCalledTimes(2);
+      expect(mockPushEvent).toHaveBeenCalledWith('faro.session_recording.resumed', {
+        recording_id: expect.any(String),
+      });
+    });
+
+    it('should reset the inactivity timer on resume', () => {
+      mockRecord.mockReturnValue(jest.fn());
+
+      instrumentation = initSampled({ inactivityThresholdMs: 5_000 });
+      jest.advanceTimersByTime(4_000);
+      setVisibility('hidden');
+      setVisibility('visible');
+
+      jest.advanceTimersByTime(4_000);
+      expect(instrumentation['isPaused']).toBe(false);
+
+      jest.advanceTimersByTime(1_000);
+      expect(instrumentation['isPaused']).toBe(true);
+    });
+
+    it('should not resume on user interaction while the tab is hidden', () => {
+      mockRecord.mockReturnValue(jest.fn());
+
+      instrumentation = initSampled({ inactivityThresholdMs: 5_000 });
+      jest.advanceTimersByTime(5_000);
+      setVisibility('hidden');
+      document.dispatchEvent(new Event('pointerdown'));
+
+      expect(instrumentation['isPaused']).toBe(true);
+      expect(mockRecord).toHaveBeenCalledTimes(1);
+    });
+
+    it('should keep an explicitly paused recording paused when the tab is visible again', () => {
+      mockRecord.mockReturnValue(jest.fn());
+
+      instrumentation = initSampled({ inactivityThresholdMs: 5_000 });
+      instrumentation.pauseRecording();
+      setVisibility('hidden');
+      setVisibility('visible');
+
+      expect(instrumentation['isPaused']).toBe(true);
+      expect(mockRecord).toHaveBeenCalledTimes(1);
+    });
+
+    it('should remove the visibilitychange listener on destroy', () => {
+      const removeSpy = jest.spyOn(document, 'removeEventListener');
+
+      instrumentation = initSampled({ inactivityThresholdMs: 0 });
+      instrumentation.destroy();
+
+      expect(removeSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+    });
+  });
+
   describe('recording controls', () => {
     it('should expose controls to pause and resume recording', () => {
       const initialStopFn = jest.fn();
