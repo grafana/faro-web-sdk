@@ -419,7 +419,7 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
  * empty scope) mean the same thing, so they must produce the same rulesHash. Strip the
  * explicit forms before canonicalising. Only these two fields; nothing else is rewritten.
  */
-export function normalizeDocument(input: Record<string, unknown>): Record<string, unknown> {
+export function normalizeDocument(input: RuleDocument | Record<string, unknown>): Record<string, unknown> {
   const rawRules = hasOwn(input, 'rules') ? input['rules'] : undefined;
   const rules = (Array.isArray(rawRules) ? rawRules : []).map((r: unknown) => {
     if (!isRecord(r)) {

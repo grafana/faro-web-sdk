@@ -46,6 +46,10 @@ jobs:
       - name: Build
         run: yarn build
 
+      - name: Test the packed sampling library and CLI
+        if: matrix.node == '24.x'
+        run: yarn workspace @grafana/faro-sampling test:packed
+
       - name: Type check
         run: yarn quality:typecheck
 

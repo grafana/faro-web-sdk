@@ -57,7 +57,8 @@ npx --package @grafana/faro-sampling faro-sampling hash rules.json
 Name the scoped package as above. A bare `npx faro-sampling` asks the registry for an unscoped package of that name,
 which is not this one.
 
-Both commands accept a file path or `-` for standard input. They exit with status 1 for invalid UTF-8 or malformed JSON.
+Both commands require exactly one file path or `-` for standard input. They exit with status 1 for invalid rules,
+malformed JSON or invalid UTF-8, and status 2 for incorrect arguments or an unreadable file.
 After building the workspace, run `yarn workspace @grafana/faro-sampling test:packed` to check the library and CLI
 in an offline install of the package tarball.
 

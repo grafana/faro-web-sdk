@@ -13,7 +13,7 @@ const { TextDecoder } = require('node:util');
 const { parse, RuleDocumentError } = require('../dist/cjs/index.js');
 
 function usage(code) {
-  console.error('usage: faro-sampling <validate|hash> <rules.json>');
+  console.error('usage: faro-sampling <validate|hash> <rules.json|->');
   process.exit(code);
 }
 
@@ -35,9 +35,13 @@ function load(path) {
   }
 }
 
-const [command, path] = process.argv.slice(2);
-if (!command || !path || !['validate', 'hash'].includes(command)) {
-  usage(command === '--help' || command === '-h' ? 0 : 2);
+const args = process.argv.slice(2);
+const [command, path] = args;
+if (args.length === 1 && (command === '--help' || command === '-h')) {
+  usage(0);
+}
+if (args.length !== 2 || !path || !['validate', 'hash'].includes(command)) {
+  usage(2);
 }
 
 let parsed;
