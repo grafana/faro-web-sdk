@@ -85,6 +85,7 @@ These classes work without configuration and remain active alongside custom sele
 | `password`       | `boolean` | Password inputs       |
 | `text`           | `boolean` | Text inputs           |
 | `email`          | `boolean` | Email inputs          |
+| `hidden`         | `boolean` | Hidden inputs         |
 | `tel`            | `boolean` | Telephone inputs      |
 | `number`         | `boolean` | Number inputs         |
 | `search`         | `boolean` | Search inputs         |
