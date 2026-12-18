@@ -25,6 +25,12 @@
 - **core:** send telemetry that other listeners queue while the page is being hidden, such as spans that tracing
   exports when the page unloads
 
+## [2.18.1](https://github.com/grafana/faro-web-sdk/compare/v2.18.0...v2.18.1) (2026-12-18)
+
+### Bug Fixes
+
+- **web-sdk:** avoid rage clicks on responsive disclosures ([#2424](https://github.com/grafana/faro-web-sdk/issues/2424)) ([e42d7ab](https://github.com/grafana/faro-web-sdk/commit/e42d7ab29279a2ee453e2e121e994265d1f61476))
+
 ## [2.18.0](https://github.com/grafana/faro-web-sdk/compare/v2.17.0...v2.18.0) (2026-12-17)
 
 ### Features
