@@ -123,6 +123,10 @@ describe('toAttributeValue()', () => {
         },
       },
     },
+    {
+      v: ['a', null],
+      expected: { arrayValue: { values: [{ stringValue: 'a' }, {}] } },
+    },
   ] as const;
 
   it.each(cases)('Returns $expected for value $v.', ({ v, expected }) => {
