@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm';
+
 import rulesHashVectors from './__vectors__/rules-hash.json';
 import { keyFraction, keyU32, triggerKeyFraction } from './key';
 import {
@@ -61,6 +63,98 @@ const doc = (rules: unknown[]) => ({ schema: SCHEMA, rules });
 const rejects = (rules: unknown[], re: RegExp) => expect(() => parse(doc(rules))).toThrow(re);
 
 describe('parse', () => {
+  it('rejects scopes and matches that would become catch-alls when copied', () => {
+    const drop = { id: 'bots', action: 'drop' };
+    const parent = Object.assign(Object.create(null), { scope: { role: 'bot' } });
+    for (const scope of [
+      new Map([['role', 'bot']]),
+      new Set(),
+      new Date(),
+      Object.create(parent),
+      { role: undefined },
+    ]) {
+      expect(() => parse(doc([{ ...drop, scope }]))).toThrow(RuleDocumentError);
+    }
+    expect(() => parse(doc([Object.assign(Object.create(parent), drop)]))).toThrow(RuleDocumentError);
+    const inherited = runInNewContext('Object.prototype.role = "bot"; ({})');
+    expect(() => parse(doc([{ ...drop, scope: inherited }]))).toThrow(RuleDocumentError);
+    const trigger = { type: 'error', match: /payment/ };
+    expect(() => parse(doc([{ id: 'payment', action: 'keep_session', trigger }]))).toThrow(RuleDocumentError);
+  });
+
+  it('accepts dictionaries from another realm and dictionaries without a prototype', () => {
+    const scope = { 'custom.😀': 'bot' };
+    const input = doc([{ id: 'bots', action: 'drop', scope }]);
+    const foreign = runInNewContext('(' + JSON.stringify(input) + ')');
+    expect(Object.getPrototypeOf(foreign)).not.toBe(Object.prototype);
+    for (const parsed of [
+      parse(foreign),
+      parse(doc([{ id: 'bots', action: 'drop', scope: Object.assign(Object.create(null), scope) }])),
+    ]) {
+      expect(parsed.rulesHash).toBe(parse(input).rulesHash);
+      expect(parsed.warnings).toEqual([]);
+      expect(decide(parsed, scope, SID_OUT).dropped).toBe(true);
+      expect(decide(parsed, {}, SID_OUT).dropped).toBe(false);
+    }
+  });
+
+  it('rejects invalid canonical JSON in the parser and the standalone canonicalizer', () => {
+    const sparse = new Array(2);
+    sparse[1] = DOC.rules[0];
+    const cycle: unknown[] = [];
+    cycle.push(cycle);
+    for (const invalid of [
+      doc(new Array(1)),
+      doc(sparse),
+      { ...doc([]), ['\ud800']: 'x' },
+      doc([{ id: 'bots', action: 'drop', scope: { role: '\udead' } }]),
+      ...[cycle, [undefined], () => 1, Symbol('x'), BigInt(1), NaN, Infinity, -Infinity, new Map()].map((extra) => ({
+        ...doc([]),
+        extra,
+      })),
+    ]) {
+      expect(() => parse(invalid)).toThrow(RuleDocumentError);
+      expect(() => canonicalize(invalid)).toThrow(RuleDocumentError);
+    }
+    expect(() => canonicalize(undefined)).toThrow(RuleDocumentError);
+  });
+
+  it('omits undefined object properties and allows shared subobjects', () => {
+    const scope = { plan: 'free' };
+    const rule = { id: 'free', action: 'drop', scope };
+    const rules = doc([rule, { ...rule, id: 'other' }]);
+    expect(parse({ ...rules, extra: undefined }).rulesHash).toBe(parse(rules).rulesHash);
+    expect(canonicalize({ ...rule, trigger: undefined })).toBe(canonicalize(rule));
+  });
+
+  it('warns on unknown document, rule and trigger keys, leaving custom fields open', () => {
+    const parsed = parse({
+      ...doc([
+        { id: 'bots', action: 'drop', scopes: { role: 'bot' } },
+        {
+          id: 'pay',
+          action: 'keep_session',
+          trigger_rate: 0.1,
+          trigger: { type: 'error', matches: {}, match: { custom: '*' } },
+        },
+      ]),
+      revision: 1,
+    });
+    const messages = parsed.warnings.join('\n');
+    expect(messages).toMatch(/revision/);
+    expect(messages).toMatch(/bots.*scopes/);
+    expect(messages).toMatch(/pay.*trigger_rate/);
+    expect(messages).toMatch(/pay.*matches/);
+    expect(messages).not.toMatch(/custom/);
+    expect(messages).toMatch(/drops every session/);
+  });
+
+  it('warns when a drop excludes everyone even if it is the only rule', () => {
+    const parsed = parse(doc([{ id: 'off', action: 'drop' }]));
+    expect(parsed.warnings.join()).toMatch(/off.*drops every session/);
+    expect(decide(parsed, {}, SID_OUT).dropped).toBe(true);
+  });
+
   it('classifies rules and hashes the document', () => {
     const parsed = parse(DOC);
     expect(parsed.rules.map((r) => r.kind)).toEqual(['exclusion', 'base_rate', 'trigger', 'trigger', 'trigger']);
@@ -114,6 +208,7 @@ describe('parse', () => {
   });
 
   it('rejects malformed documents', () => {
+    expect(() => parse({ schema: { toString: 'v1' }, rules: [] })).toThrow(RuleDocumentError);
     expect(() => parse({ schema: 'faro.sampling.rules/v2', rules: [] })).toThrow(RuleDocumentError);
     rejects([{ id: 'has space', action: 'keep_session', baseRate: 0.1 }], /1 to 64 characters/);
     rejects([{ id: 'x'.repeat(65), action: 'keep_session', baseRate: 0.1 }], /1 to 64 characters/);

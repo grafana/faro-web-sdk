@@ -69,6 +69,12 @@ which is not this one.
   base rate. A drop is final: nothing is armed. Trigger rules are unordered; every matching one is armed, and keep
   actions union. A scope-less rule without a trigger placed above other rules without a trigger makes them unreachable
   and produces a warning.
+- Check `parse().warnings` or run `faro-sampling validate` before deploying. Unknown document, rule and trigger
+  properties produce warnings. A typo such as `scopes` instead of `scope` can turn an exclusion into a global drop.
+  A rule that drops every session is valid and produces a warning. Field names inside `scope` and `match` are open.
+- Use plain JSON data. `parse()` and `canonicalize()` throw `RuleDocumentError` for invalid inputs such as a
+  `Map`, a sparse array, a non-finite number or an unpaired surrogate. Optional properties set to `undefined`
+  are omitted from the hash. Every value in `scope` and `match` must be a string.
 - `parse()` works on a private, frozen copy of the document, and what it returns is frozen too. Editing the object you
   passed in, or the parsed document, changes nothing; parse again to pick up a change.
 - Unknown trigger types are inert with a warning, not errors. A `web_vital_threshold` whose `match.threshold` is not a

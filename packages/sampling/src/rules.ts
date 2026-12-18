@@ -96,7 +96,13 @@ export const RULE_ID: RegExp = /^[A-Za-z0-9_-]{1,64}$/;
 // ---------------------------------------------------------------------------------------
 
 function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) {
+    return false;
+  }
+  // Object.prototype can belong to another frame. An enumerable field on a
+  // custom prototype (for example an inherited scope) would be lost on copy.
+  const proto = Object.getPrototypeOf(v);
+  return proto === null || (Object.getPrototypeOf(proto) === null && Object.keys(proto).length === 0);
 }
 
 function isStringMap(v: unknown): v is Record<string, string> {
@@ -122,29 +128,58 @@ function isFiniteNumberString(v: string): boolean {
   return v.trim() !== '' && Number.isFinite(Number(v));
 }
 
-/**
- * A private, frozen copy of a JSON-shaped value: arrays, plain objects and primitives.
- * parse() evaluates and hashes this copy, so the caller editing its own object afterwards
- * cannot change decisions behind the rulesHash.
- */
-function snapshot(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return Object.freeze(value.map(snapshot));
+function checkUnicode(value: string): void {
+  // With the Unicode flag a valid pair is a single code point outside this range.
+  if (/[\uD800-\uDFFF]/u.test(value)) {
+    throw new RuleDocumentError('unpaired surrogate in rule document');
   }
-  if (isRecord(value)) {
+}
+
+/** Validate before copying so that hashing and evaluation both see the same JSON data. */
+function snapshot(value: unknown, ancestors = new Set<object>()): unknown {
+  if (typeof value === 'string') {
+    checkUnicode(value);
+    return value;
+  }
+  if (value === null || typeof value === 'boolean' || Number.isFinite(value)) {
+    return value;
+  }
+  if (!Array.isArray(value) && !isRecord(value)) {
+    throw new RuleDocumentError('expected a plain JSON object, array, string, finite number, boolean or null');
+  }
+  if (ancestors.has(value)) {
+    throw new RuleDocumentError('circular reference in rule document');
+  }
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const items: unknown[] = [];
+      for (let i = 0; i < value.length; i++) {
+        if (!Object.prototype.hasOwnProperty.call(value, i)) {
+          throw new RuleDocumentError('sparse array in rule document');
+        }
+        items.push(snapshot(value[i], ancestors));
+      }
+      return Object.freeze(items);
+    }
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(value)) {
+      checkUnicode(key);
+      const field = value[key];
+      // Keep undefined until the string-map checks. Silently omitting the
+      // last invalid glob in a scope would make that scope match everyone.
       // defineProperty, so a key named __proto__ stays an ordinary own property.
       Object.defineProperty(out, key, {
-        value: snapshot(value[key]),
+        value: field === undefined ? undefined : snapshot(field, ancestors),
         enumerable: true,
         configurable: true,
         writable: true,
       });
     }
     return Object.freeze(out);
+  } finally {
+    ancestors.delete(value);
   }
-  return value;
 }
 
 /**
@@ -152,7 +187,12 @@ function snapshot(value: unknown): unknown {
  * are not fields, and neither is a value that is not a string. A missing map has no fields.
  */
 function ownString(map: Record<string, string> | undefined, key: string): string | undefined {
-  if (!isRecord(map) || !Object.prototype.hasOwnProperty.call(map, key)) {
+  if (
+    typeof map !== 'object' ||
+    map === null ||
+    Array.isArray(map) ||
+    !Object.prototype.hasOwnProperty.call(map, key)
+  ) {
     return undefined;
   }
   const v: unknown = map[key];
@@ -174,7 +214,7 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
   // hashed are the same objects, and nobody outside holds a reference to them.
   const document = snapshot(input) as Record<string, unknown>;
   if (document['schema'] !== SCHEMA) {
-    throw new RuleDocumentError(`unsupported schema ${String(document['schema'])}; expected ${SCHEMA}`);
+    throw new RuleDocumentError(`unsupported schema ${JSON.stringify(document['schema'])}, expected ${SCHEMA}`);
   }
   const rawRules = document['rules'];
   if (!Array.isArray(rawRules)) {
@@ -182,6 +222,14 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
   }
 
   const warnings: string[] = [];
+  function warnUnknownKeys(object: Record<string, unknown>, known: string[], where: string): void {
+    for (const key of Object.keys(object)) {
+      if (object[key] !== undefined && !known.includes(key)) {
+        warnings.push(where + ': unknown property ' + JSON.stringify(key));
+      }
+    }
+  }
+  warnUnknownKeys(document, ['schema', 'rules'], 'document');
   const ids = new Set<string>();
   const rules: ParsedRule[] = [];
 
@@ -204,6 +252,7 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
       throw new RuleDocumentError(`${where}: duplicate id`);
     }
     ids.add(id);
+    warnUnknownKeys(raw, ['id', 'action', 'scope', 'baseRate', 'trigger', 'triggerRate', 'replayRate'], where);
 
     const action = raw['action'];
     if (action !== 'keep_session' && action !== 'keep_session_and_replay' && action !== 'drop') {
@@ -259,6 +308,7 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
       if (!isRecord(trigger) || typeof trigger['type'] !== 'string') {
         throw new RuleDocumentError(`${where}: trigger must have a string type`);
       }
+      warnUnknownKeys(trigger, ['type', 'match'], where + '.trigger');
       if (trigger['match'] !== undefined && !isStringMap(trigger['match'])) {
         throw new RuleDocumentError(`${where}: trigger.match must be a map of string globs`);
       }
@@ -311,6 +361,10 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
   // the base rate rule always unscoped, this fires when a drop rule is placed below it.
   const withoutTrigger = rules.filter((r) => r.kind !== 'trigger');
   const catchAll = withoutTrigger.findIndex((r) => isEmptyScope(r.rule.scope));
+  const globalRule = withoutTrigger[catchAll];
+  if (globalRule?.kind === 'exclusion') {
+    warnings.push(`rule ${JSON.stringify(globalRule.rule.id)} drops every session`);
+  }
   if (catchAll !== -1 && catchAll < withoutTrigger.length - 1) {
     const shadowed = withoutTrigger
       .slice(catchAll + 1)
@@ -323,7 +377,7 @@ export function parse(input: unknown, supportedTriggers: ReadonlySet<string> = W
 
   return Object.freeze({
     rules: Object.freeze(rules),
-    rulesHash: fnv1a64Hex(canonicalize(normalizeDocument(document))),
+    rulesHash: fnv1a64Hex(encodeCanonical(normalizeDocument(document))),
     warnings: Object.freeze(warnings),
   });
 }
@@ -361,14 +415,18 @@ export function normalizeDocument(input: Record<string, unknown>): Record<string
  * order). The input to rulesHash, after normalizeDocument(). Vectors: __vectors__/rules-hash.json.
  */
 export function canonicalize(value: unknown): string {
+  return encodeCanonical(snapshot(value));
+}
+
+function encodeCanonical(value: unknown): string {
   if (Array.isArray(value)) {
-    return '[' + value.map(canonicalize).join(',') + ']';
+    return '[' + value.map(encodeCanonical).join(',') + ']';
   }
   if (isRecord(value)) {
     const keys = Object.keys(value)
       .filter((k) => value[k] !== undefined)
       .sort();
-    return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalize(value[k])).join(',') + '}';
+    return '{' + keys.map((k) => JSON.stringify(k) + ':' + encodeCanonical(value[k])).join(',') + '}';
   }
   return JSON.stringify(value);
 }
