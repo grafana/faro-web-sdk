@@ -114,7 +114,7 @@ describe.each([false, true])('delayed span export with routing=%s', (enabled) =>
         (item) =>
           item.type === TransportItemType.TRACE || (item.payload as { name?: string }).name === 'faro.tracing.http'
       );
-      expect(sent.map((item) => [item.meta.user?.id, item.meta.user?.attributes?.tier])).toEqual([
+      expect(sent.map((item) => [item.meta.user?.id, item.meta.user?.attributes?.['tier']])).toEqual([
         ['initial', 'initial'],
         ['initial', 'initial'],
       ]);
