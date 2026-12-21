@@ -70,6 +70,7 @@ export class ReliableDeliveryQueue {
   private nextSendAt = 0;
   private readonly attemptQueue: QueuedAttempt[] = [];
   private readonly waiting: WaitingDelivery[] = [];
+  private readonly admissionWaiters = new Set<() => void>();
   private redeliveryTimer?: ReturnType<typeof setTimeout>;
   private waitingTimer?: ReturnType<typeof setTimeout>;
   private unloading = false;
@@ -91,6 +92,8 @@ export class ReliableDeliveryQueue {
       }
       released = true;
       this.admitted--;
+      // Transfer the available slot synchronously, before competing new sends.
+      this.admissionWaiters.values().next().value?.();
     };
 
     return {
@@ -156,6 +159,42 @@ export class ReliableDeliveryQueue {
         }
       },
       release,
+    };
+  }
+
+  /**
+   * Each producer bounds its own backlog, but all waiters share one FIFO.
+   * Waiting work owns no delivery slot or worker until a reservation transfers.
+   */
+  createCapacityWaiter(
+    limit: number,
+    timeoutMs: number
+  ): (signal?: AbortSignal | null) => Promise<DeliveryReservation | undefined> {
+    let pending = 0;
+    return (signal) => {
+      if (signal?.aborted || pending >= limit) {
+        return Promise.resolve(undefined);
+      }
+      const available = this.reserve();
+      if (available) {
+        return Promise.resolve(available);
+      }
+
+      return new Promise((resolve) => {
+        const finish = (reservation?: DeliveryReservation) => {
+          pending--;
+          this.admissionWaiters.delete(admit);
+          clearTimeout(timeout);
+          signal?.removeEventListener('abort', cancel);
+          resolve(reservation);
+        };
+        const admit = () => finish(this.reserve());
+        const cancel = () => finish();
+        const timeout = setTimeout(cancel, timeoutMs);
+        pending++;
+        this.admissionWaiters.add(admit);
+        signal?.addEventListener('abort', cancel);
+      });
     };
   }
 

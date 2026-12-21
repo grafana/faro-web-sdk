@@ -81,7 +81,19 @@ export function initializeTransports(
   const applyBeforeSendHooks = (items: TransportItem[]): TransportItem[] => {
     let filteredItems = items;
     for (const hook of beforeSendHooks) {
-      const modified = filteredItems.map(hook).filter(Boolean) as TransportItem[];
+      const modified = filteredItems.map(hook).filter((item, index): item is TransportItem => {
+        if (!item) {
+          return false;
+        }
+        // A hook may replace an item. Keep the delivery hint private and off the wire.
+        if (item !== filteredItems[index]) {
+          const split = getInternalMetas(metas).splitTraceItems;
+          if (split?.has(filteredItems[index]!)) {
+            split.add(item);
+          }
+        }
+        return true;
+      });
 
       if (modified.length === 0) {
         return [];
