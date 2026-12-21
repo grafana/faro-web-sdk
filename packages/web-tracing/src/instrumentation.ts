@@ -4,12 +4,7 @@ import { isUrlIgnored, W3CTraceContextPropagator } from '@opentelemetry/core';
 import { registerInstrumentations } from '@opentelemetry/instrumentation';
 import type { Instrumentation } from '@opentelemetry/instrumentation';
 import { defaultResource, resourceFromAttributes } from '@opentelemetry/resources';
-import {
-  BatchSpanProcessor,
-  SamplingDecision,
-  StackContextManager,
-  WebTracerProvider,
-} from '@opentelemetry/sdk-trace-web';
+import { BatchSpanProcessor, SamplingDecision, StackContextManager, TracerProvider } from '@opentelemetry/sdk-trace';
 import {
   ATTR_SERVICE_NAME,
   ATTR_SERVICE_VERSION,
@@ -264,8 +259,8 @@ export class TracingInstrumentation extends BaseInstrumentation {
   static SCHEDULED_BATCH_DELAY_MS = 1000;
 
   protected registrationId?: number;
-  private routingProvider?: WebTracerProvider;
-  private appTracerProvider?: WebTracerProvider;
+  private routingProvider?: TracerProvider;
+  private appTracerProvider?: TracerProvider;
   private tracingLifecycle?: TracingLifecycle;
   private routingInstrumentations?: Instrumentation[];
 
@@ -763,17 +758,23 @@ export class TracingInstrumentation extends BaseInstrumentation {
     this.appTracerProvider = provider;
     const omitForUnsampledSessions = options.omitTraceContextForUnsampledSessions === true;
 
-    provider.register({
+    trace.setGlobalTracerProvider(provider);
+    propagation.setGlobalPropagator(
       // wrapped so that pausing Faro, or running an unsampled session, also stops trace context
       // from being injected into requests
-      propagator: new FaroPausablePropagator(
+      new FaroPausablePropagator(
         options.propagator ?? new W3CTraceContextPropagator(),
         () =>
           this.transports.isPaused() ||
           (omitForUnsampledSessions && !isSessionSampled(this.api.getSession(), this.metas))
-      ),
-      contextManager: options.contextManager,
-    });
+      )
+    );
+
+    if (options.contextManager !== null) {
+      const contextManager = options.contextManager ?? new StackContextManager();
+      contextManager.enable();
+      context.setGlobalContextManager(contextManager);
+    }
 
     const { fetchInstrumentationOptions, xhrInstrumentationOptions } = options.instrumentationOptions ?? {};
 
@@ -812,7 +813,7 @@ export class TracingInstrumentation extends BaseInstrumentation {
     this.api.initOTEL(trace, context);
   }
 
-  private createProvider(options: TracingInstrumentationOptions, lifecycle?: TracingLifecycle): WebTracerProvider {
+  private createProvider(options: TracingInstrumentationOptions, lifecycle?: TracingLifecycle): TracerProvider {
     const attributes: Attributes = {};
 
     if (this.config.app.name) {
@@ -874,7 +875,7 @@ export class TracingInstrumentation extends BaseInstrumentation {
       ? new TracingLifecycleSpanProcessor(spanProcessor, lifecycle)
       : spanProcessor;
 
-    return new WebTracerProvider({
+    return new TracerProvider({
       resource,
       sampler: {
         shouldSample: () => {
@@ -898,15 +899,13 @@ export class TracingInstrumentation extends BaseInstrumentation {
 
   private createDefaultSpanProcessor(lifecycle?: TracingLifecycle) {
     return new FaroMetaAttributesSpanProcessor(
-      new BatchSpanProcessor(
-        lifecycle
+      new BatchSpanProcessor({
+        exporter: lifecycle
           ? new TracingLifecycleExporter(new FaroTraceExporter({ api: this.api }), lifecycle)
           : new FaroTraceExporter({ api: this.api }),
-        {
-          scheduledDelayMillis: TracingInstrumentation.SCHEDULED_BATCH_DELAY_MS,
-          maxExportBatchSize: 30,
-        }
-      ),
+        scheduledDelayMillis: TracingInstrumentation.SCHEDULED_BATCH_DELAY_MS,
+        maxExportBatchSize: 30,
+      }),
       this.metas
     );
   }

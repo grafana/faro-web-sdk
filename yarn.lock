@@ -846,7 +846,6 @@ __metadata:
   resolution: "@grafana/faro-transport-otlp-http@workspace:experimental/transport-otlp-http"
   dependencies:
     "@grafana/faro-core": "npm:^2.18.0"
-    "@opentelemetry/otlp-transformer": "npm:^0.223.0"
     "@opentelemetry/semantic-conventions": "npm:^1.28.0"
   languageName: unknown
   linkType: soft
@@ -870,15 +869,14 @@ __metadata:
   dependencies:
     "@grafana/faro-core": "npm:^2.18.0"
     "@grafana/faro-web-sdk": "npm:^2.18.0"
-    "@opentelemetry/api": "npm:^1.9.0"
-    "@opentelemetry/core": "npm:^2.0.0"
-    "@opentelemetry/exporter-trace-otlp-http": "npm:^0.223.0"
-    "@opentelemetry/instrumentation": "npm:^0.223.0"
-    "@opentelemetry/instrumentation-fetch": "npm:^0.223.0"
-    "@opentelemetry/instrumentation-xml-http-request": "npm:^0.223.0"
-    "@opentelemetry/otlp-transformer": "npm:^0.223.0"
-    "@opentelemetry/resources": "npm:^2.0.0"
-    "@opentelemetry/sdk-trace-web": "npm:^2.0.0"
+    "@opentelemetry/api": "npm:~1.10.0"
+    "@opentelemetry/core": "npm:^3.0.0"
+    "@opentelemetry/instrumentation": "npm:^0.300.0"
+    "@opentelemetry/instrumentation-fetch": "npm:^0.300.0"
+    "@opentelemetry/instrumentation-xml-http-request": "npm:^0.300.0"
+    "@opentelemetry/otlp-transformer": "npm:^0.300.0"
+    "@opentelemetry/resources": "npm:^3.0.0"
+    "@opentelemetry/sdk-trace": "npm:^3.0.0"
     "@opentelemetry/semantic-conventions": "npm:^1.32.0"
   languageName: unknown
   linkType: soft
@@ -2148,14 +2146,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@opentelemetry/core@npm:3.1.1, @opentelemetry/core@npm:^3.0.0":
-  version: 3.1.1
-  resolution: "@opentelemetry/core@npm:3.1.1"
+"@opentelemetry/core@npm:3.2.0, @opentelemetry/core@npm:^3.0.0":
+  version: 3.2.0
+  resolution: "@opentelemetry/core@npm:3.2.0"
   dependencies:
     "@opentelemetry/semantic-conventions": "npm:^1.29.0"
   peerDependencies:
     "@opentelemetry/api": ">=1.10.0 <1.11.0"
-  checksum: 10c0/4776fb7f6dd08e96c1069f8b08e329ae854353ab617759539ca4b5bf925a1cce77b7c6f744f14565e75297cb73117a111c5d96b6489e64e789502032f041fceb
+  checksum: 10c0/420a553a82937a1ba4b81b1d165193b397c5ab2970e028c9642dbe5bd193690adf35e7270c53bf5cce03ff30622798688b72feb5b15125f21d58b03f1c3b04fa
   languageName: node
   linkType: hard
 
@@ -2226,15 +2224,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@opentelemetry/resources@npm:3.1.1, @opentelemetry/resources@npm:^3.0.0":
-  version: 3.1.1
-  resolution: "@opentelemetry/resources@npm:3.1.1"
+"@opentelemetry/resources@npm:3.2.0, @opentelemetry/resources@npm:^3.0.0":
+  version: 3.2.0
+  resolution: "@opentelemetry/resources@npm:3.2.0"
   dependencies:
-    "@opentelemetry/core": "npm:3.1.1"
+    "@opentelemetry/core": "npm:3.2.0"
     "@opentelemetry/semantic-conventions": "npm:^1.29.0"
   peerDependencies:
     "@opentelemetry/api": ">=1.10.0 <1.11.0"
-  checksum: 10c0/4ff4e28966b7ae33cae40e7d52b502277dd8391ecd985ee5479aff9855e7e08589018f571dabf8699ba0eb2e5b2ac55877059f3d45571d851658f7bf8dc4f53e
+  checksum: 10c0/1ba42d4ef11ca49a1f6e0bfe71e87ccd88bcb76b8ee4dffedbddbfe4c44e0009845e027914e47f06670fa4a999dcb5de76d7b6e6d50d63336165c43ae0aeb48e
   languageName: node
   linkType: hard
 
@@ -2277,15 +2275,15 @@ __metadata:
   linkType: hard
 
 "@opentelemetry/sdk-trace@npm:^3.0.0":
-  version: 3.1.1
-  resolution: "@opentelemetry/sdk-trace@npm:3.1.1"
+  version: 3.2.0
+  resolution: "@opentelemetry/sdk-trace@npm:3.2.0"
   dependencies:
-    "@opentelemetry/core": "npm:3.1.1"
-    "@opentelemetry/resources": "npm:3.1.1"
+    "@opentelemetry/core": "npm:3.2.0"
+    "@opentelemetry/resources": "npm:3.2.0"
     "@opentelemetry/semantic-conventions": "npm:^1.29.0"
   peerDependencies:
     "@opentelemetry/api": ">=1.10.0 <1.11.0"
-  checksum: 10c0/9373d5fe28fb8fe8d40d4b37a67033b9976d8c1d732fb05885250ec716df1e47e2e0285ee4fdfe4c587a13d5c50af192d197a0ffb7ecdfa96905899d804ae6e1
+  checksum: 10c0/8a120c8b163eb1668b47e625502d6886b08fd8b3d2b186fd5f84d5b48e9150814ac201666d7c40124b2c1372b075d822caecc004a30bf7b110065c4507f9a604
   languageName: node
   linkType: hard
 

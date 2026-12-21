@@ -1,6 +1,6 @@
 import { context, propagation, trace } from '@opentelemetry/api';
 import type { FetchInstrumentation as FetchInstrumentationType } from '@opentelemetry/instrumentation-fetch';
-import type { WebTracerProvider } from '@opentelemetry/sdk-trace-web';
+import type { TracerProvider } from '@opentelemetry/sdk-trace';
 
 import type { API, Config, InternalLogger, Metas, Transports } from '@grafana/faro-web-sdk';
 
@@ -209,7 +209,7 @@ describe('routing network integration', () => {
       instrumentation.initialize();
       await fetch(response.url);
       const registration = getTracingRegistry()!.registrations[0];
-      await (registration!.provider as WebTracerProvider).forceFlush();
+      await (registration!.provider as TracerProvider).forceFlush();
 
       expect(nativeFetch).toHaveBeenCalledTimes(1);
       expect(app.pushTraces).not.toHaveBeenCalled();
@@ -245,7 +245,7 @@ describe('routing network integration', () => {
       await jest.advanceTimersByTimeAsync(300);
 
       const registration = getTracingRegistry()!.registrations[0]!;
-      await (registration.provider as WebTracerProvider).forceFlush();
+      await (registration.provider as TracerProvider).forceFlush();
 
       expect(nativeSend).toHaveBeenCalledTimes(1);
       expect(app.pushTraces).not.toHaveBeenCalled();
@@ -338,7 +338,7 @@ describe('routing network integration', () => {
       jest.runOnlyPendingTimers();
 
       const registration = getTracingRegistry()!.registrations[0]!;
-      await (registration.provider as WebTracerProvider).forceFlush();
+      await (registration.provider as TracerProvider).forceFlush();
 
       expect(nativeFetch).toHaveBeenCalledTimes(1);
       expect(app.pushTraces).not.toHaveBeenCalled();
@@ -384,7 +384,7 @@ describe('routing network integration', () => {
       await fetch(collectorUrl, { method: 'POST' });
       jest.runOnlyPendingTimers();
       const registration = getTracingRegistry()!.registrations[0]!;
-      await (registration.provider as WebTracerProvider).forceFlush();
+      await (registration.provider as TracerProvider).forceFlush();
 
       expect(nativeFetch).toHaveBeenCalledTimes(1);
       expect(appB.pushTraces).not.toHaveBeenCalled();
@@ -480,8 +480,8 @@ describe('routing network integration', () => {
       parent.end();
 
       const registrations = getTracingRegistry()!.registrations;
-      const providerA = registrations.find(({ appName }) => appName === 'app-a')!.provider as WebTracerProvider;
-      const providerB = registrations.find(({ appName }) => appName === 'app-b')!.provider as WebTracerProvider;
+      const providerA = registrations.find(({ appName }) => appName === 'app-a')!.provider as TracerProvider;
+      const providerB = registrations.find(({ appName }) => appName === 'app-b')!.provider as TracerProvider;
       await Promise.all([providerA.forceFlush(), providerB.forceFlush()]);
 
       const readSpans = (faro: API) =>
@@ -549,8 +549,8 @@ describe('routing network integration', () => {
       requestSpan.end();
 
       const registrations = getTracingRegistry()!.registrations;
-      const providerA = registrations.find(({ appName }) => appName === 'app-a')!.provider as WebTracerProvider;
-      const providerB = registrations.find(({ appName }) => appName === 'app-b')!.provider as WebTracerProvider;
+      const providerA = registrations.find(({ appName }) => appName === 'app-a')!.provider as TracerProvider;
+      const providerB = registrations.find(({ appName }) => appName === 'app-b')!.provider as TracerProvider;
       await Promise.all([providerA.forceFlush(), providerB.forceFlush()]);
 
       const bSpans = (appB.pushTraces as jest.Mock).mock.calls.flatMap(([batch]) =>
@@ -600,7 +600,7 @@ describe('routing network integration', () => {
       jest.runOnlyPendingTimers();
 
       const registrations = getTracingRegistry()!.registrations;
-      await Promise.all(registrations.map((registration) => (registration.provider as WebTracerProvider).forceFlush()));
+      await Promise.all(registrations.map((registration) => (registration.provider as TracerProvider).forceFlush()));
 
       expect(nativeFetch).toHaveBeenCalledTimes(1);
       expect(appA.pushTraces).toHaveBeenCalledTimes(1);
@@ -678,7 +678,7 @@ describe('routing network integration', () => {
       xhr.send();
 
       const registration = registry.registrations[0]!;
-      await (registration.provider as WebTracerProvider).forceFlush();
+      await (registration.provider as TracerProvider).forceFlush();
 
       expect(nativeFetch).toHaveBeenCalledTimes(2);
       expect(nativeFetch).toHaveBeenNthCalledWith(1, '/private');
@@ -837,7 +837,7 @@ describe('routing network integration', () => {
       expect(xhrInstrumentation._xhrMem.get(suppressedXhr)).toBeUndefined();
 
       await jest.advanceTimersByTimeAsync(300);
-      const providerB = getTracingRegistry()!.registrations[0]!.provider as WebTracerProvider;
+      const providerB = getTracingRegistry()!.registrations[0]!.provider as TracerProvider;
       await providerB.forceFlush();
 
       const readSpans = (faro: API) =>
