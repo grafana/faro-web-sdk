@@ -1,5 +1,6 @@
 import type { Config } from '../../config';
 import { getInternalMetas } from '../../internal';
+import { claimTraceItem } from '../../internal/trace';
 import type { InternalLogger } from '../../internalLogger';
 import { captureMetas, type Metas } from '../../metas';
 import { markMetaCaptured } from '../../metas/capture';
@@ -42,17 +43,21 @@ export function initializeTracesAPI(
 
   const pushTraces: TracesAPI['pushTraces'] = (payload) => {
     try {
-      if (!getInternalMetas(metas).shouldCapture()) {
+      const internal = getInternalMetas(metas);
+      if (!internal.shouldCapture()) {
         return;
       }
-      const captured = payload && getInternalMetas(metas).traceMetas?.get(payload);
-      const meta = captured ? markMetaCaptured({ ...captured }) : captureMetas(metas);
+      const captured = payload && internal.traceMetas?.get(payload);
+      const meta = captured ? markMetaCaptured(captured.meta) : captureMetas(metas);
       const item: TransportItem<TraceEvent> = {
         type: TransportItemType.TRACE,
         payload,
         meta,
       };
 
+      if (captured && !claimTraceItem(internal, payload, captured, item)) {
+        return;
+      }
       internalLogger.debug('Pushing trace\n', item);
 
       transports.execute(item);

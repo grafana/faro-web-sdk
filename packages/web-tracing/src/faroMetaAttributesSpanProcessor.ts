@@ -2,14 +2,15 @@ import type { Context } from '@opentelemetry/api';
 import type { ReadableSpan, Span, SpanProcessor } from '@opentelemetry/sdk-trace-web';
 
 // eslint-disable-next-line no-restricted-imports -- Private coordination with Core for delayed span exports.
-import { getInternalMetas } from '@grafana/faro-core/internal';
+import { getInternalMetas, type InternalMetas } from '@grafana/faro-core/internal';
 import type { Meta, Metas } from '@grafana/faro-web-sdk';
 
 import { ATTR_SESSION_ID } from './semconv';
 
 export interface SpanOwner {
   meta: Meta;
-  traceMetas: WeakMap<object, Meta>;
+  traceMetas: NonNullable<InternalMetas['traceMetas']>;
+  owner?: InternalMetas['traceOwner'];
 }
 
 // The batch processor retains the span until export. No separate session cache is needed.
@@ -41,14 +42,21 @@ function snapshotMeta(meta: Meta): Meta {
   return snapshot;
 }
 
+// A hook may edit nested fields on the trace. Each derived HTTP event must still
+// see the original snapshot, even when batching is disabled.
+export function bindTraceMeta(key: object, span: SpanOwner | undefined, split: boolean): void {
+  if (span) {
+    span.traceMetas.set(key, { meta: snapshotMeta(span.meta), owner: span.owner, split });
+  }
+}
+
 // The built-in sampler reconciles the session before deciding to record the span.
 // A processor used with an external provider must do that itself.
 const sampledByFaro = new WeakSet<SpanProcessor>();
 
-export function createSampledSpanProcessor(processor: SpanProcessor, metas: Metas): FaroMetaAttributesSpanProcessor {
-  const wrapped = new FaroMetaAttributesSpanProcessor(processor, metas);
-  sampledByFaro.add(wrapped);
-  return wrapped;
+export function markSampledByFaro(processor: FaroMetaAttributesSpanProcessor): FaroMetaAttributesSpanProcessor {
+  sampledByFaro.add(processor);
+  return processor;
 }
 
 export class FaroMetaAttributesSpanProcessor implements SpanProcessor {
@@ -63,9 +71,9 @@ export class FaroMetaAttributesSpanProcessor implements SpanProcessor {
 
   onStart(span: Span, parentContext: Context): void {
     const meta = sampledByFaro.has(this) ? this.metas.value : (this.metas.capture?.() ?? this.metas.value);
-    const { traceMetas } = getInternalMetas(this.metas);
+    const { traceMetas, traceOwner } = getInternalMetas(this.metas);
     if (traceMetas) {
-      spanOwners.set(span, { meta: snapshotMeta(meta), traceMetas });
+      spanOwners.set(span, { meta: snapshotMeta(meta), traceMetas, owner: traceOwner });
     }
     const session = meta.session;
 

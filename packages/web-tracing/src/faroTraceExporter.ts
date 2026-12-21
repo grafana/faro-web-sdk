@@ -6,7 +6,7 @@ import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace-web';
 
 import { deepEqual } from '@grafana/faro-web-sdk';
 
-import { spanOwners } from './faroMetaAttributesSpanProcessor';
+import { bindTraceMeta, spanOwners } from './faroMetaAttributesSpanProcessor';
 import { sendFaroEvents } from './faroTraceExporter.utils';
 import type { FaroTraceExporterConfig } from './types';
 
@@ -21,15 +21,20 @@ export class FaroTraceExporter implements SpanExporter {
       let end = start + 1;
       while (end < spans.length) {
         const next = spanOwners.get(spans[end]!);
-        if (next?.traceMetas !== owner?.traceMetas || !deepEqual(next?.meta, owner?.meta)) {
+        if (
+          next?.traceMetas !== owner?.traceMetas ||
+          next?.owner !== owner?.owner ||
+          !deepEqual(next?.meta, owner?.meta)
+        ) {
           break;
         }
         end++;
       }
       const traceEvent = createExportTraceServiceRequest(spans.slice(start, end), JSON_ENCODER);
-      owner?.traceMetas.set(traceEvent, owner.meta);
+      const split = start > 0 || end < spans.length;
+      bindTraceMeta(traceEvent, owner, split);
       this.config.api.pushTraces(traceEvent);
-      sendFaroEvents(traceEvent.resourceSpans, this.config.api, owner);
+      sendFaroEvents(traceEvent.resourceSpans, this.config.api, owner, split);
       start = end;
     }
 

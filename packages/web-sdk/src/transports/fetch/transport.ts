@@ -8,6 +8,7 @@ import {
   VERSION,
 } from '@grafana/faro-core';
 import type { Config, Patterns, PromiseBuffer, PromiseProducer, TransportItem } from '@grafana/faro-core';
+import { getInternalMetas } from '@grafana/faro-core/internal';
 
 import { getSessionManagerByConfig } from '../../instrumentations/session/sessionManager';
 import { getUserSessionUpdater } from '../../instrumentations/session/sessionManager/sessionManagerUtils';
@@ -18,6 +19,10 @@ import type { AttemptOutcome, DeliveryFailure, DeliveryReservation } from './del
 import type { FetchTransportOptions } from './types';
 
 const DEFAULT_BUFFER_SIZE = 30;
+// A built-in tracing export has up to 30 spans and one derived event per span.
+// Bound extra waiting work to one such burst, even if a header provider never settles.
+const MAX_SPLIT_EXPORT_WAITERS = 60;
+const SPLIT_EXPORT_ADMISSION_TIMEOUT_MS = 10000;
 const DEFAULT_CONCURRENCY = 5;
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_INITIAL_BACKOFF_MS = 1000;
@@ -131,7 +136,12 @@ export class FetchTransport extends BaseTransport {
   async send(items: TransportItem[]): Promise<void> {
     const buffer = this.promiseBuffer;
     if (buffer === this.defaultPromiseBuffer && buffer.add === this.defaultBufferAdd) {
-      await this.deliver(items);
+      const split = getInternalMetas(this.metas).splitTraceItems;
+      if (split && items.some((item) => split.has(item))) {
+        await this.sendSplitExport(items);
+      } else {
+        await this.deliver(items);
+      }
       return;
     }
 
@@ -143,6 +153,24 @@ export class FetchTransport extends BaseTransport {
     } finally {
       this.pendingCustomSends--;
     }
+  }
+
+  private async sendSplitExport(items: TransportItem[]): Promise<void> {
+    const signal = this.options.requestOptions?.signal;
+    const started = this.getNow();
+    const reservation =
+      this.deliveryQueue.reserve() ??
+      (await this.deliveryQueue.waitForCapacity(MAX_SPLIT_EXPORT_WAITERS, SPLIT_EXPORT_ADMISSION_TIMEOUT_MS, signal));
+    if (!reservation || this.config.paused || signal?.aborted) {
+      reservation?.release();
+      this.logError('Permanent delivery failure', {
+        error: 'Split trace export could not be admitted',
+        attempts: 0,
+        elapsedTimeMs: this.getNow() - started,
+      });
+      return;
+    }
+    await this.deliver(items, reservation);
   }
 
   private async runBufferedTask(
@@ -161,8 +189,7 @@ export class FetchTransport extends BaseTransport {
     }
   }
 
-  private async deliver(items: TransportItem[]): Promise<void> {
-    const reservation = this.deliveryQueue.reserve();
+  private async deliver(items: TransportItem[], reservation = this.deliveryQueue.reserve()): Promise<void> {
     if (!reservation) {
       this.logError('Permanent delivery failure', {
         error: 'Reliable delivery queue is full',

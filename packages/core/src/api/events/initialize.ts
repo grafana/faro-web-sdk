@@ -1,5 +1,6 @@
 import type { Config } from '../../config';
 import { getInternalMetas } from '../../internal';
+import { claimTraceItem } from '../../internal/trace';
 import type { InternalLogger } from '../../internalLogger';
 import { captureMetas, type Metas } from '../../metas';
 import { markMetaCaptured } from '../../metas/capture';
@@ -39,7 +40,8 @@ export function initializeEventsAPI({
     { skipDedupe, spanContext, timestampOverwriteMs, customPayloadTransformer = (payload: EventEvent) => payload } = {}
   ) => {
     try {
-      if (!getInternalMetas(metas).shouldCapture()) {
+      const internal = getInternalMetas(metas);
+      if (!internal.shouldCapture()) {
         return;
       }
       const attrs = stringifyObjectValues(attributes);
@@ -70,23 +72,27 @@ export function initializeEventsAPI({
       }
 
       const previousPayload = lastPayload;
-      const captured = spanContext && getInternalMetas(metas).traceMetas?.get(spanContext);
-      const meta = captured ? markMetaCaptured({ ...captured }) : captureMetas(metas);
+      const captured = spanContext && internal.traceMetas?.get(spanContext);
+      const meta = captured ? markMetaCaptured(captured.meta) : captureMetas(metas);
       // Capture can emit a nested event. Preserve dedupe without committing a failed capture.
       if (lastPayload !== previousPayload && !skipDedupe && config.dedupe && deepEqual(testingPayload, lastPayload)) {
         return;
       }
-      lastPayload = testingPayload;
       const item: TransportItem<EventEvent> = {
         meta,
         payload,
         type: TransportItemType.EVENT,
       };
 
+      if (captured && !claimTraceItem(internal, spanContext!, captured, item)) {
+        return;
+      }
+      lastPayload = testingPayload;
       internalLogger.debug('Pushing event\n', item);
 
       // A delayed HTTP event must not join an action in a subsequent session.
-      const crossedSession = captured && captured.session?.id !== metas.value.session?.id;
+      const crossedSession =
+        captured && (captured.meta.session?.id !== metas.value.session?.id || captured.owner !== internal.traceOwner);
       if (crossedSession || !addItemToUserActionBuffer(userActionsApi.getActiveUserAction(), item)) {
         transports.execute(item);
       }
