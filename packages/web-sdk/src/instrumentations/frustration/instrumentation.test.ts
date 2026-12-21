@@ -3,6 +3,7 @@ import type { EventEvent, TransportItem } from '@grafana/faro-core';
 import { mockConfig, MockTransport } from '@grafana/faro-core/src/testUtils';
 
 import { MESSAGE_TYPE_DOM_MUTATION, MESSAGE_TYPE_HTTP_REQUEST_END } from '../_internal/monitors/const';
+import { __resetUrlChangeMonitorForTests } from '../_internal/monitors/urlChangeMonitor';
 
 import { FrustrationInstrumentation } from './instrumentation';
 
@@ -40,8 +41,8 @@ describe('FrustrationInstrumentation', () => {
   }
 
   function click(target: Element = button, { clientX = 10, clientY = 10 } = {}) {
-    target.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-    target.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX, clientY }));
+    target.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
+    target.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, clientX, clientY }));
   }
 
   function domMutation() {
@@ -61,6 +62,8 @@ describe('FrustrationInstrumentation', () => {
 
   afterEach(() => {
     instrumentation?.destroy();
+    __resetUrlChangeMonitorForTests();
+    window.history.replaceState({}, '', '/');
     jest.clearAllTimers();
     jest.restoreAllMocks();
     document.body.innerHTML = '';
@@ -76,6 +79,38 @@ describe('FrustrationInstrumentation', () => {
     expect(events()).toEqual([]);
   });
 
+  it('counts a URL change within the response window as a response', () => {
+    setup();
+
+    click();
+    jest.advanceTimersByTime(50);
+    window.history.pushState({}, '', '/destination');
+    jest.advanceTimersByTime(2000);
+
+    expect(events()).toEqual([]);
+  });
+
+  it('does not count a late URL change as a response', () => {
+    setup();
+
+    click();
+    jest.advanceTimersByTime(150);
+    window.history.pushState({}, '', '/destination');
+    jest.advanceTimersByTime(2000);
+
+    expect(events().map(({ name }) => name)).toEqual(['faro.frustration.dead_click']);
+  });
+
+  it('does not count a history update that leaves the URL unchanged as a response', () => {
+    setup();
+
+    click();
+    window.history.pushState({}, '', window.location.href);
+    jest.advanceTimersByTime(2000);
+
+    expect(events().map(({ name }) => name)).toEqual(['faro.frustration.dead_click']);
+  });
+
   it('reports a click without page activity as a dead click', () => {
     setup();
 
@@ -85,7 +120,13 @@ describe('FrustrationInstrumentation', () => {
     expect(events()).toEqual([
       expect.objectContaining({
         name: 'faro.frustration.dead_click',
-        attributes: { target: 'button', clickCount: '1', clientX: '10', clientY: '10' },
+        attributes: {
+          target: 'button',
+          elementPath: 'html > body > button',
+          clickCount: '1',
+          clientX: '10',
+          clientY: '10',
+        },
       }),
     ]);
   });
@@ -176,6 +217,176 @@ describe('FrustrationInstrumentation', () => {
     expect(events()).toEqual([]);
   });
 
+  it('does not report successful repeated disclosure toggles as frustration', () => {
+    setup();
+    button.setAttribute('aria-expanded', 'false');
+    button.innerHTML = '<span>Details</span>';
+    button.addEventListener('click', () => {
+      button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+      domMutation();
+    });
+
+    for (let i = 0; i < 3; i++) {
+      click(button.querySelector('span')!);
+      jest.advanceTimersByTime(250);
+    }
+    jest.advanceTimersByTime(2000);
+
+    expect(events()).toEqual([]);
+  });
+
+  it.each(['stops responding', 'throws an error', 'changes too late', 'changes another attribute'])(
+    'reports rage when a disclosure %s',
+    (scenario) => {
+      setup();
+      button.setAttribute('aria-expanded', 'false');
+      let count = 0;
+      button.addEventListener('click', () => {
+        count++;
+        const toggle = () =>
+          button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+        if (scenario === 'changes another attribute') {
+          button.setAttribute('aria-label', String(count));
+        } else if (scenario === 'changes too late') {
+          window.setTimeout(toggle, 150);
+        } else if (scenario !== 'stops responding' || count < 3) {
+          toggle();
+        }
+        if (scenario === 'throws an error' && count === 3) {
+          window.dispatchEvent(new ErrorEvent('error', { message: 'synthetic error' }));
+        }
+        domMutation();
+      });
+      for (let i = 0; i < 3; i++) {
+        click();
+        jest.advanceTimersByTime(250);
+      }
+      jest.advanceTimersByTime(2000);
+      expect(events().map(({ name }) => name)).toEqual(['faro.frustration.rage_click']);
+    }
+  );
+
+  it.each([false, true])('handles observer callbacks with multiple transitions: %s', async (multiple) => {
+    setup();
+    button.setAttribute('aria-expanded', 'false');
+    for (let i = 0; i < 3; i++) {
+      click();
+      button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+      await Promise.resolve();
+      if (multiple) {
+        button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+        await Promise.resolve();
+      }
+      jest.advanceTimersByTime(250);
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events().map(({ name }) => name)).toEqual(multiple ? ['faro.frustration.rage_click'] : []);
+  });
+
+  it.each([false, true])('distinguishes redundant writes from real transitions: %s', async (multiple) => {
+    setup();
+    button.setAttribute('aria-expanded', 'false');
+    button.addEventListener('click', () => {
+      const next = String(button.getAttribute('aria-expanded') === 'false');
+      button.setAttribute('aria-expanded', next);
+      if (multiple) {
+        button.setAttribute('aria-expanded', String(next === 'false'));
+      }
+      button.setAttribute('aria-expanded', next);
+    });
+    for (let i = 0; i < 3; i++) {
+      click();
+      await Promise.resolve();
+      jest.advanceTimersByTime(250);
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events().map(({ name }) => name)).toEqual(multiple ? ['faro.frustration.rage_click'] : []);
+  });
+
+  it('observes a disclosure on the host of a clicked shadow element', async () => {
+    setup();
+    const host = document.createElement('div');
+    host.setAttribute('aria-expanded', 'false');
+    const inner = document.createElement('span');
+    host.attachShadow({ mode: 'open' }).appendChild(inner);
+    document.body.appendChild(host);
+    host.addEventListener('click', () => {
+      host.setAttribute('aria-expanded', String(host.getAttribute('aria-expanded') === 'false'));
+    });
+    for (let i = 0; i < 3; i++) {
+      inner.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+      await Promise.resolve();
+      jest.advanceTimersByTime(250);
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events()).toEqual([]);
+  });
+
+  it('reports rage when a disclosure resets between clicks', () => {
+    setup();
+    button.setAttribute('aria-expanded', 'false');
+    button.addEventListener('click', () => {
+      button.setAttribute('aria-expanded', 'true');
+      window.setTimeout(() => button.setAttribute('aria-expanded', 'false'), 130);
+    });
+    for (let i = 0; i < 3; i++) {
+      click();
+      jest.advanceTimersByTime(190);
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events().map(({ name }) => name)).toEqual(['faro.frustration.rage_click']);
+  });
+
+  it('does not credit changes observed after a blocked response window', () => {
+    setup();
+    let now = 0;
+    jest.spyOn(performance, 'now').mockImplementation(() => now);
+    button.setAttribute('aria-expanded', 'false');
+    button.addEventListener('click', () => {
+      now += 140;
+      button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+    });
+    for (let i = 0; i < 3; i++) {
+      click();
+      jest.advanceTimersByTime(250);
+      now += 110;
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events().map(({ name }) => name)).toEqual(['faro.frustration.rage_click']);
+  });
+
+  it('does not credit a disclosure change after the next click', () => {
+    setup({ frustrationInstrumentation: { responseWindowMs: 300 } });
+    button.setAttribute('aria-expanded', 'false');
+    button.addEventListener('click', () => {
+      window.setTimeout(() => {
+        button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+      }, 180);
+    });
+    for (let i = 0; i < 3; i++) {
+      click();
+      jest.advanceTimersByTime(120);
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events().map(({ name }) => name)).toEqual(['faro.frustration.rage_click']);
+  });
+
+  it('accepts asynchronous disclosure toggles within a configured response window over a long burst', () => {
+    setup({ frustrationInstrumentation: { responseWindowMs: 300 } });
+    button.setAttribute('aria-expanded', 'false');
+    button.addEventListener('click', () => {
+      window.setTimeout(() => {
+        button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+      }, 150);
+    });
+    for (let i = 0; i < 5; i++) {
+      click();
+      jest.advanceTimersByTime(250);
+    }
+    jest.advanceTimersByTime(2000);
+    expect(events()).toEqual([]);
+  });
+
   it('reports a burst of clicks as a single rage click', () => {
     setup();
 
@@ -191,6 +402,7 @@ describe('FrustrationInstrumentation', () => {
         name: 'faro.frustration.rage_click',
         attributes: {
           target: 'button',
+          elementPath: 'html > body > button',
           clickCount: '5',
           clientX: '10',
           clientY: '10',
@@ -280,13 +492,141 @@ describe('FrustrationInstrumentation', () => {
     expect(events()).toEqual([]);
   });
 
-  it('does not send element ids or classes', () => {
+  it('describes sibling elements without sending their ids, classes, text, or labels', () => {
     setup();
+    const second = document.createElement('button');
+    second.id = 'account-123';
+    second.className = 'private-class';
+    second.textContent = 'Private button text';
+    second.setAttribute('aria-label', 'Private label');
+    document.body.appendChild(second);
 
-    click();
+    click(second);
     jest.advanceTimersByTime(2000);
 
-    expect(JSON.stringify(events())).not.toMatch(/save|btn|primary/);
+    expect(events()[0]?.attributes?.['elementPath']).toBe('html > body > button:nth-of-type(2)');
+    expect(JSON.stringify(events())).not.toMatch(/save|btn|primary|account-123|private-class|Private/);
+  });
+
+  it('captures the element path before the DOM changes', () => {
+    setup();
+    const second = document.createElement('button');
+    second.setAttribute('data-faro-user-action-name', 'save-settings');
+    document.body.appendChild(second);
+
+    click(second);
+    second.remove();
+    jest.advanceTimersByTime(2000);
+
+    expect(events()[0]?.attributes?.['elementPath']).toBe('html > body > button:nth-of-type(2)');
+    expect(events()[0]?.attributes?.['userActionName']).toBe('save-settings');
+  });
+
+  it('describes a click inside a shadow root', () => {
+    setup();
+    const host = document.createElement('div');
+    const shadowButton = document.createElement('button');
+    host.attachShadow({ mode: 'open' }).appendChild(shadowButton);
+    document.body.appendChild(host);
+
+    click(shadowButton);
+    jest.advanceTimersByTime(2000);
+
+    expect(events()[0]?.attributes?.['elementPath']).toBe('html > body > div > ::shadow > button');
+  });
+
+  it.each([false, true])('bounds sibling inspection and snapshots the fallback (shadow: %s)', (shadow) => {
+    setup();
+    const host = document.createElement('div');
+    const parent = shadow ? host.attachShadow({ mode: 'open' }) : host;
+    document.body.appendChild(host);
+    const siblings = Array.from({ length: 1000 }, () => document.createElement('button'));
+    siblings.forEach((sibling) => parent.appendChild(sibling));
+    const children = jest.spyOn(parent, 'children', 'get');
+    const beyondCap = jest.spyOn(siblings[99]!, 'nextElementSibling', 'get');
+    const target = siblings[100]!;
+
+    click(target);
+    target.remove();
+    jest.advanceTimersByTime(2000);
+
+    expect(events()[0]?.attributes?.['elementPath']).toBe(`html > body > div > ${shadow ? '::shadow > ' : ''}button`);
+    expect(children).not.toHaveBeenCalled();
+    expect(beyondCap).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('keeps exact same-tag ordinals at the scan boundary (shadow: %s)', (shadow) => {
+    setup();
+    const host = document.createElement('div');
+    const parent = shadow ? host.attachShadow({ mode: 'open' }) : host;
+    document.body.appendChild(host);
+    for (let index = 0; index < 99; index++) {
+      parent.appendChild(document.createElement(index % 2 === 0 ? 'span' : 'button'));
+    }
+    const target = document.createElement('button');
+    parent.appendChild(target);
+    parent.appendChild(document.createElement('button'));
+
+    click(target);
+    target.remove();
+    jest.advanceTimersByTime(2000);
+
+    expect(events()[0]?.attributes?.['elementPath']).toBe(
+      `html > body > div > ${shadow ? '::shadow > ' : ''}button:nth-of-type(50)`
+    );
+  });
+
+  it('keeps the closest eight elements in a deeply nested tree', () => {
+    setup();
+    const root = document.createElement('div');
+    let parent = root;
+    for (let index = 0; index < 11; index++) {
+      const child = document.createElement('div');
+      parent.appendChild(child);
+      parent = child;
+    }
+    const nestedButton = document.createElement('button');
+    parent.appendChild(nestedButton);
+    document.body.appendChild(root);
+
+    click(nestedButton);
+    jest.advanceTimersByTime(2000);
+
+    expect(events()[0]?.attributes?.['elementPath']).toBe(`... > ${'div > '.repeat(7)}button`);
+  });
+
+  it('limits the element path to 120 characters', () => {
+    setup();
+    const root = document.createElement('long-custom-element-name');
+    let parent = root;
+    for (let index = 0; index < 6; index++) {
+      const child = document.createElement('long-custom-element-name');
+      parent.appendChild(child);
+      parent = child;
+    }
+    const nestedButton = document.createElement('button');
+    parent.appendChild(nestedButton);
+    document.body.appendChild(root);
+
+    click(nestedButton);
+    jest.advanceTimersByTime(2000);
+
+    const elementPath = events()[0]?.attributes?.['elementPath'];
+    expect(elementPath).toMatch(/^\.\.\. > .* > button$/);
+    expect(elementPath!.length).toBeLessThanOrEqual(120);
+  });
+
+  it('limits a path even when the clicked tag alone exceeds 120 characters', () => {
+    setup();
+    const longTag = document.createElement(`x-${'a'.repeat(130)}`);
+    document.body.appendChild(longTag);
+
+    click(longTag);
+    jest.advanceTimersByTime(2000);
+
+    const elementPath = events()[0]?.attributes?.['elementPath'];
+    expect(elementPath).toMatch(/^\.\.\. > x-a+\.\.\.$/);
+    expect(elementPath!.length).toBe(120);
   });
 
   it('names the element by the closest user action name', () => {
@@ -298,7 +638,11 @@ describe('FrustrationInstrumentation', () => {
     jest.advanceTimersByTime(2000);
 
     expect(events()[0]?.attributes).toEqual(
-      expect.objectContaining({ target: 'span', userActionName: 'save-settings' })
+      expect.objectContaining({
+        target: 'span',
+        elementPath: 'html > body > button > span',
+        userActionName: 'save-settings',
+      })
     );
   });
 
@@ -323,7 +667,13 @@ describe('FrustrationInstrumentation', () => {
     expect(events()).toEqual([
       expect.objectContaining({
         name: 'faro.frustration.error_click',
-        attributes: { target: 'button', clickCount: '1', clientX: '10', clientY: '10' },
+        attributes: {
+          target: 'button',
+          elementPath: 'html > body > button',
+          clickCount: '1',
+          clientX: '10',
+          clientY: '10',
+        },
       }),
     ]);
   });

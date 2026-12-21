@@ -10,6 +10,7 @@
   The deprecated `experimental.trackNavigation` option remains supported as a fallback for compatibility.
 - **web-sdk:** report rage clicks, dead clicks and error clicks as frustration events by default
 - **web-sdk:** make frustration detection thresholds configurable with `frustrationInstrumentation`
+- **web-sdk:** include bounded, privacy-conscious element paths in frustration events
 - **user-actions:** add configurable initial activity timeouts globally, through `startUserAction`, and with
   `data-faro-user-action-timeout` element overrides
 
@@ -23,6 +24,38 @@
 - **web-sdk:** prevent duplicate sessions when Chrome activates a prerendered page
 - **core:** send telemetry that other listeners queue while the page is being hidden, such as spans that tracing
   exports when the page unloads
+
+## [2.18.0](https://github.com/grafana/faro-web-sdk/compare/v2.17.0...v2.18.0) (2026-12-17)
+
+### Features
+
+- **web-tracing:** rule based tracing attribution for micro frontends ([#2386](https://github.com/grafana/faro-web-sdk/issues/2386)) ([8adc3b0](https://github.com/grafana/faro-web-sdk/commit/8adc3b0e11ef5c804b062ee1b5a385cf4b5f9b51))
+
+### Bug Fixes
+
+- **security/critical/e2e/smoke:** update dependency vite to v8.3.7 [security] ([#2428](https://github.com/grafana/faro-web-sdk/issues/2428)) ([a371d0a](https://github.com/grafana/faro-web-sdk/commit/a371d0a3daa6704a9395e830e1a8aebb4ea50a23))
+- **security/medium/packages/react:** update dependency semver to v7.8.6 [security] ([#2425](https://github.com/grafana/faro-web-sdk/issues/2425)) ([69729d8](https://github.com/grafana/faro-web-sdk/commit/69729d81ed500a0c0a115a0cdeab9c7819116da1))
+
+## [2.17.0](https://github.com/grafana/faro-web-sdk/compare/v2.16.1...v2.17.0) (2026-12-17)
+
+### Features
+
+- add adaptive sampling prerequisite hooks ([#2388](https://github.com/grafana/faro-web-sdk/issues/2388)) ([68265c9](https://github.com/grafana/faro-web-sdk/commit/68265c957d59fba33914c49b5520442a4c1bc9e9))
+- **web-sdk:** include bounded element context in frustration events ([#2390](https://github.com/grafana/faro-web-sdk/issues/2390)) ([40db715](https://github.com/grafana/faro-web-sdk/commit/40db71573ff3dec49401022383479da4767761c8))
+
+### Bug Fixes
+
+- **replay:** add hidden to MaskInputOptions ([#2427](https://github.com/grafana/faro-web-sdk/issues/2427)) ([d67c4a7](https://github.com/grafana/faro-web-sdk/commit/d67c4a722e97059fad8d5097e7b5e80345ade2ab))
+- **web-sdk:** count URL changes as click responses ([#2423](https://github.com/grafana/faro-web-sdk/issues/2423)) ([ec22308](https://github.com/grafana/faro-web-sdk/commit/ec223087c209b3f9d870abfe87d98f9450f9cb80))
+
+## [2.16.1](https://github.com/grafana/faro-web-sdk/compare/v2.16.0...v2.16.1) (2026-12-09)
+
+### Bug Fixes
+
+- **security/critical/:** update dependency cross-spawn to v7.1.0 [security] ([#2402](https://github.com/grafana/faro-web-sdk/issues/2402)) ([907a316](https://github.com/grafana/faro-web-sdk/commit/907a3169c574f35d06e5bac75859b15c7f8eddb9))
+- **security/high/packages/react:** update dependency react-router-v8 to v8.5.1 [security] ([#2400](https://github.com/grafana/faro-web-sdk/issues/2400)) ([31574bf](https://github.com/grafana/faro-web-sdk/commit/31574bf6a0695409ba3289ff1469a190b57a17a8))
+- **security/medium/:** update dependency glob to v14.0.6 [security] ([#2401](https://github.com/grafana/faro-web-sdk/issues/2401)) ([66771a1](https://github.com/grafana/faro-web-sdk/commit/66771a17a148e5d07c739a07f3baf00aafcaed45))
+- **web-sdk:** bump ua-parser-js to 1.0.42 ([#2413](https://github.com/grafana/faro-web-sdk/issues/2413)) ([61fc1a7](https://github.com/grafana/faro-web-sdk/commit/61fc1a77ba0f33ac690625dfc67c9859daf89be3))
 
 ## [2.16.0](https://github.com/grafana/faro-web-sdk/compare/v2.15.0...v2.16.0) (2026-11-26)
 
