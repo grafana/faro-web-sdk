@@ -63,6 +63,7 @@ export class FetchTransport extends BaseTransport {
   private readonly requestTimeoutMs: number;
   private readonly compressionEnabled: boolean;
   private readonly deliveryQueue: ReliableDeliveryQueue;
+  private readonly waitForTraceCapacity: ReturnType<ReliableDeliveryQueue['createCapacityWaiter']>;
 
   constructor(private readonly options: FetchTransportOptions) {
     super();
@@ -96,6 +97,11 @@ export class FetchTransport extends BaseTransport {
         this.logDebug(`Retrying failed request after ${delayMs}ms. Attempt ${nextAttempt}.`);
       },
     });
+
+    this.waitForTraceCapacity = this.deliveryQueue.createCapacityWaiter(
+      MAX_SPLIT_EXPORT_WAITERS,
+      SPLIT_EXPORT_ADMISSION_TIMEOUT_MS
+    );
 
     this.customPromiseBuffer = createPromiseBuffer({
       size: options.bufferSize ?? DEFAULT_BUFFER_SIZE,
@@ -158,9 +164,7 @@ export class FetchTransport extends BaseTransport {
   private async sendSplitExport(items: TransportItem[]): Promise<void> {
     const signal = this.options.requestOptions?.signal;
     const started = this.getNow();
-    const reservation =
-      this.deliveryQueue.reserve() ??
-      (await this.deliveryQueue.waitForCapacity(MAX_SPLIT_EXPORT_WAITERS, SPLIT_EXPORT_ADMISSION_TIMEOUT_MS, signal));
+    const reservation = this.deliveryQueue.reserve() ?? (await this.waitForTraceCapacity(signal));
     if (!reservation || this.config.paused || signal?.aborted) {
       reservation?.release();
       this.logError('Permanent delivery failure', {
