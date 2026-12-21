@@ -13,6 +13,7 @@ import { getSessionManagerByConfig } from '../../instrumentations/session/sessio
 import { getUserSessionUpdater } from '../../instrumentations/session/sessionManager/sessionManagerUtils';
 import { parseHttpDate } from '../../utils/httpDate';
 
+import { adaptiveDelivery } from './adaptiveDelivery';
 import { ReliableDeliveryQueue } from './deliveryQueue';
 import type { AttemptOutcome, DeliveryFailure, DeliveryReservation } from './deliveryQueue';
 import type { FetchTransportOptions } from './types';
@@ -75,9 +76,15 @@ export class FetchTransport extends BaseTransport {
       this.logWarn('AbortController is unavailable. Requests will be sent without the configured timeout.');
     }
 
+    const bufferSize = options.bufferSize ?? DEFAULT_BUFFER_SIZE;
+    const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
+    const supportsAdaptiveDelivery = [bufferSize, concurrency].every(
+      (limit) => Number.isSafeInteger(limit) && limit > 0
+    );
+    let wake: (() => void) | undefined;
     this.deliveryQueue = new ReliableDeliveryQueue({
-      bufferSize: options.bufferSize ?? DEFAULT_BUFFER_SIZE,
-      concurrency: options.concurrency ?? DEFAULT_CONCURRENCY,
+      bufferSize,
+      concurrency,
       retry: {
         maxAttempts: options.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
         initialBackoffMs:
@@ -87,14 +94,15 @@ export class FetchTransport extends BaseTransport {
       },
       getNow: this.getNow,
       getRandom: options.getRandom ?? Math.random,
+      onRelease: () => wake?.(),
       onRetry: (delayMs, nextAttempt) => {
         this.logDebug(`Retrying failed request after ${delayMs}ms. Attempt ${nextAttempt}.`);
       },
     });
 
     this.customPromiseBuffer = createPromiseBuffer({
-      size: options.bufferSize ?? DEFAULT_BUFFER_SIZE,
-      concurrency: options.concurrency ?? DEFAULT_CONCURRENCY,
+      size: bufferSize,
+      concurrency,
     });
     this.defaultPromiseBuffer = {
       add: (producer) => {
@@ -117,6 +125,52 @@ export class FetchTransport extends BaseTransport {
     };
     this.defaultBufferAdd = this.defaultPromiseBuffer.add;
     this.promiseBuffer = this.defaultPromiseBuffer;
+
+    // A single consumer per destination drains the adapter's bounded FIFO. The caller
+    // appends live groups behind held groups and retains ownership until admission.
+    // FIFO applies to handoff only. Async preparation and network completion may reorder requests.
+    let draining = false;
+    adaptiveDelivery.set(this, async (groups, paused, signal) => {
+      if (draining) {
+        return 'busy';
+      }
+      draining = true;
+      try {
+        while (groups.length) {
+          if (paused()) {
+            return 'paused';
+          }
+          if (
+            this.promiseBuffer !== this.defaultPromiseBuffer ||
+            this.promiseBuffer.add !== this.defaultBufferAdd ||
+            !supportsAdaptiveDelivery
+          ) {
+            return 'unsupported';
+          }
+          if (signal.aborted) {
+            return 'cancelled';
+          }
+          const reservation = this.deliveryQueue.reserve();
+          if (!reservation) {
+            // Teardown must be able to interrupt a wait even if preparation never settles.
+            await new Promise<void>((resolve) => {
+              const resume = () => {
+                signal.removeEventListener('abort', resume);
+                wake = undefined;
+                resolve();
+              };
+              wake = resume;
+              signal.addEventListener('abort', resume);
+            });
+            continue;
+          }
+          void this.deliver(groups.shift()!, reservation);
+        }
+        return 'drained';
+      } finally {
+        draining = false;
+      }
+    });
 
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', () => this.deliveryQueue.flush());
@@ -161,8 +215,7 @@ export class FetchTransport extends BaseTransport {
     }
   }
 
-  private async deliver(items: TransportItem[]): Promise<void> {
-    const reservation = this.deliveryQueue.reserve();
+  private async deliver(items: TransportItem[], reservation = this.deliveryQueue.reserve()): Promise<void> {
     if (!reservation) {
       this.logError('Permanent delivery failure', {
         error: 'Reliable delivery queue is full',

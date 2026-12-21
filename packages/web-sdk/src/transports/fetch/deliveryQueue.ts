@@ -31,6 +31,7 @@ export interface DeliveryQueueOptions {
   retry: RetryPolicy;
   getNow: () => number;
   getRandom: () => number;
+  onRelease?: () => void;
   onRetry?: (delayMs: number, nextAttempt: number) => void;
 }
 
@@ -91,6 +92,7 @@ export class ReliableDeliveryQueue {
       }
       released = true;
       this.admitted--;
+      this.options.onRelease?.();
     };
 
     return {
