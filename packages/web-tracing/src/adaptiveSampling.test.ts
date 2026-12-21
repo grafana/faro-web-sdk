@@ -81,7 +81,7 @@ describe.each([false, true])('adaptive trace sampling, routed=%s', (routed) => {
         propagation.inject(trace.setSpan(ROOT_CONTEXT, span), headers);
         const recording = span.isRecording();
         span.end();
-        return { recording, flags: headers.traceparent?.slice(-2) };
+        return { recording, flags: headers['traceparent']?.slice(-2) };
       };
 
       faro.pause();
