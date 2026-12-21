@@ -1,6 +1,5 @@
 import {
   createInternalLogger,
-  defaultBatchingConfig,
   defaultGlobalObjectKey,
   defaultInternalLoggerLevel,
   defaultLogArgsSerializer,
@@ -21,6 +20,7 @@ import { k6Meta } from '../metas/k6';
 import { createPageMeta } from '../metas/page';
 import { FetchTransport } from '../transports';
 
+import { makeBatchingConfig } from './batching';
 import { getWebInstrumentations } from './getWebInstrumentations';
 import type { BrowserConfig } from './types';
 
@@ -91,10 +91,7 @@ export function makeCoreConfig(browserConfig: BrowserConfig): Config {
   return {
     ...restProperties,
 
-    batching: {
-      ...defaultBatchingConfig,
-      ...browserConfig.batching,
-    },
+    batching: makeBatchingConfig(browserConfig.batching),
     dedupe: dedupe,
     globalObjectKey,
     instrumentations: instrumentationsWithLegacyOptOut,
