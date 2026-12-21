@@ -38,6 +38,9 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
   private clicksAwaitingResponse: TrackedClick[] = [];
   private burst: TrackedClick[] = [];
   private burstTid?: number;
+  private expandedControlIds = new WeakMap<Element, number>();
+  private nextExpandedControlId = 0;
+  private stopExpandedObservation?: () => void;
   private readonly flushTids = new Set<number>();
 
   private readonly onPointerDown = (): void => {
@@ -50,6 +53,7 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
       return;
     }
 
+    this.stopExpandedObservation?.();
     const now = monoNow();
     // Handlers that react on pointerdown, like many dropdowns, change the page before the click event fires
     const start = this.pointerDown?.time ?? now;
@@ -67,6 +71,7 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
       scrolled: false,
     };
     this.pointerDown = undefined;
+    this.observeExpandedChange(event, target, click);
 
     const previous = this.burst[this.burst.length - 1];
     if (previous && !belongsToBurst(previous, click, this.thresholds)) {
@@ -133,6 +138,7 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
 
   destroy(): void {
     this.responseSub?.unsubscribe();
+    this.stopExpandedObservation?.();
 
     window.removeEventListener('pointerdown', this.onPointerDown, listenerOptions);
     window.removeEventListener('click', this.onClick, listenerOptions);
@@ -147,6 +153,62 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
     this.burst = [];
     this.clicksAwaitingResponse = [];
     this.pointerDown = undefined;
+  }
+
+  // Observe only the nearest disclosure control, and only until the next click or response deadline.
+  // Changes before click capture, multiple transitions, and changes after the deadline are ambiguous.
+  private observeExpandedChange(event: Event, target: Element, click: TrackedClick): void {
+    const control =
+      event
+        .composedPath?.()
+        .find((node): node is Element => node instanceof Element && node.hasAttribute('aria-expanded')) ??
+      target.closest('[aria-expanded]');
+    const initial = control?.getAttribute('aria-expanded');
+    if (!control || (initial !== 'true' && initial !== 'false')) {
+      return;
+    }
+
+    let id = this.expandedControlIds.get(control);
+    if (id === undefined) {
+      id = this.nextExpandedControlId++;
+      this.expandedControlIds.set(control, id);
+    }
+    click.expandedControlId = id;
+    click.expandedInitial = initial === 'true';
+    let changes = 0;
+    let valid = true;
+    const process = (records: MutationRecord[]) => {
+      if (records.length === 0) {
+        return;
+      }
+      if (monoNow() - click.time > this.thresholds.responseWindowMs) {
+        valid = false;
+      }
+      const values = [...records.map((record) => record.oldValue), control.getAttribute('aria-expanded')];
+      for (let i = 0; i < records.length; i++) {
+        const before = values[i];
+        const after = values[i + 1];
+        if ((before !== 'true' && before !== 'false') || (after !== 'true' && after !== 'false')) {
+          valid = false;
+        } else if (before !== after) {
+          changes++;
+        }
+      }
+      click.expandedChanged = valid && changes === 1 && values[values.length - 1] !== initial;
+    };
+    const observer = new MutationObserver(process);
+    observer.observe(control, { attributes: true, attributeFilter: ['aria-expanded'], attributeOldValue: true });
+    const stop = () => {
+      process(observer.takeRecords());
+      if (click.expandedChanged) {
+        click.gotResponse = true;
+      }
+      observer.disconnect();
+      window.clearTimeout(tid);
+      this.stopExpandedObservation = undefined;
+    };
+    const tid = window.setTimeout(stop, this.thresholds.responseWindowMs);
+    this.stopExpandedObservation = stop;
   }
 
   private markResponse(mark: (click: TrackedClick) => void): void {
