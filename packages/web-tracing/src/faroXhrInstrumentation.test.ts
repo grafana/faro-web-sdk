@@ -1,6 +1,6 @@
 import type { Context } from '@opentelemetry/api';
-import { BasicTracerProvider } from '@opentelemetry/sdk-trace-web';
-import type { ReadableSpan, Span as SDKSpan, SpanProcessor } from '@opentelemetry/sdk-trace-web';
+import { TracerProvider } from '@opentelemetry/sdk-trace';
+import type { ReadableSpan, Span as SDKSpan, SpanProcessor } from '@opentelemetry/sdk-trace';
 
 import { FaroXhrInstrumentation } from './faroXhrInstrumentation';
 
@@ -25,7 +25,7 @@ class StartedSpanProcessor implements SpanProcessor {
 describe('FaroXhrInstrumentation', () => {
   it.each(['_isEnabled', '_enabled'] as const)('creates a span on open when %s indicates enabled', (flagName) => {
     const processor = new StartedSpanProcessor();
-    const provider = new BasicTracerProvider({ spanProcessors: [processor] });
+    const provider = new TracerProvider({ spanProcessors: [processor] });
     const instrumentation = new FaroXhrInstrumentation();
     const flags = instrumentation as unknown as { _isEnabled?: boolean; _enabled?: boolean };
 
@@ -58,7 +58,7 @@ describe('FaroXhrInstrumentation', () => {
 
   it('does not create spans through its open override while disabled', () => {
     const processor = new StartedSpanProcessor();
-    const provider = new BasicTracerProvider({ spanProcessors: [processor] });
+    const provider = new TracerProvider({ spanProcessors: [processor] });
     const instrumentation = new FaroXhrInstrumentation({ enabled: false });
 
     try {

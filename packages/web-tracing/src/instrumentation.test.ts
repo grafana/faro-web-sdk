@@ -1,8 +1,9 @@
-import { trace } from '@opentelemetry/api';
+import { context, propagation, trace } from '@opentelemetry/api';
 import type { Span, Tracer, TracerOptions } from '@opentelemetry/api';
+import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { registerInstrumentations } from '@opentelemetry/instrumentation';
 import type { FetchRequestHookFunction } from '@opentelemetry/instrumentation-fetch';
-import { WebTracerProvider } from '@opentelemetry/sdk-trace-web';
+import { StackContextManager, TracerProvider } from '@opentelemetry/sdk-trace';
 
 import { UserActionState } from '@grafana/faro-web-sdk';
 import type { API, Config, InternalLogger, Metas, Transports } from '@grafana/faro-web-sdk';
@@ -53,14 +54,16 @@ describe('TracingInstrumentation single-owner behavior', () => {
   let registerSpy: jest.SpyInstance;
 
   beforeEach(() => {
-    registerSpy = jest.spyOn(WebTracerProvider.prototype, 'register').mockImplementation(() => {});
+    registerSpy = jest.spyOn(trace, 'setGlobalTracerProvider');
+    jest.spyOn(context, 'setGlobalContextManager').mockReturnValue(true);
+    jest.spyOn(propagation, 'setGlobalPropagator').mockReturnValue(true);
   });
 
   afterEach(() => {
     resetTracingOwnerForTests();
     trace.disable();
     jest.clearAllMocks();
-    registerSpy.mockRestore();
+    jest.restoreAllMocks();
   });
 
   it('registers the provider and instrumentations for the first (owning) instance', () => {
@@ -69,8 +72,42 @@ describe('TracingInstrumentation single-owner behavior', () => {
     instrumentation.initialize();
 
     expect(registerSpy).toHaveBeenCalledTimes(1);
+    expect(registerSpy).toHaveBeenCalledWith(expect.any(TracerProvider));
     expect(registerInstrumentations).toHaveBeenCalledTimes(1);
     expect(api.initOTEL).toHaveBeenCalledTimes(1);
+  });
+
+  it('enables and registers the default stack context manager', () => {
+    const enable = jest.spyOn(StackContextManager.prototype, 'enable');
+    const { instrumentation } = setupInstrumentation('app-a');
+
+    instrumentation.initialize();
+
+    expect(enable).toHaveBeenCalledTimes(1);
+    expect(context.setGlobalContextManager).toHaveBeenCalledWith(enable.mock.instances[0]);
+  });
+
+  it('enables and registers the supplied context manager', () => {
+    const contextManager = new StackContextManager();
+    const enable = jest.spyOn(contextManager, 'enable');
+    const { instrumentation } = setupInstrumentation('app-a', { contextManager });
+
+    instrumentation.initialize();
+
+    expect(enable).toHaveBeenCalledTimes(1);
+    expect(context.setGlobalContextManager).toHaveBeenCalledWith(contextManager);
+  });
+
+  it('registers the pausable wrapper around the supplied propagator', () => {
+    const propagator = new W3CTraceContextPropagator();
+    const fields = jest.spyOn(propagator, 'fields');
+    const { instrumentation } = setupInstrumentation('app-a', { propagator });
+
+    instrumentation.initialize();
+
+    const registered = jest.mocked(propagation.setGlobalPropagator).mock.calls[0]?.[0];
+    expect(registered?.fields()).toEqual(['traceparent', 'tracestate']);
+    expect(fields).toHaveBeenCalledTimes(1);
   });
 
   it('normalizes API and page-route matchers against their respective URL bases', () => {
@@ -156,6 +193,8 @@ describe('TracingInstrumentation single-owner behavior', () => {
     second.instrumentation.initialize();
 
     expect(registerSpy).not.toHaveBeenCalled();
+    expect(context.setGlobalContextManager).not.toHaveBeenCalled();
+    expect(propagation.setGlobalPropagator).not.toHaveBeenCalled();
     expect(registerInstrumentations).not.toHaveBeenCalled();
     // manual tracing must still work against the shared provider
     expect(second.api.initOTEL).toHaveBeenCalledTimes(1);
@@ -538,6 +577,7 @@ describe('TracingInstrumentation single-owner behavior', () => {
   it('preserves legacy capture behavior when an external provider is already registered', () => {
     const externalProvider = { getTracer: jest.fn(() => ({ startSpan: jest.fn() })) };
     expect(trace.setGlobalTracerProvider(externalProvider as never)).toBe(true);
+    registerSpy.mockClear();
 
     const { instrumentation, internalLogger } = setupInstrumentation('legacy-app');
 
@@ -553,6 +593,7 @@ describe('TracingInstrumentation single-owner behavior', () => {
   it('yields to an external provider used only for manual spans in routing mode', () => {
     const externalProvider = { getTracer: jest.fn(() => ({ startSpan: jest.fn() })) };
     expect(trace.setGlobalTracerProvider(externalProvider as never)).toBe(true);
+    registerSpy.mockClear();
 
     const { instrumentation, api, internalLogger } = setupInstrumentation('app-a', { routing: { enabled: true } });
 
