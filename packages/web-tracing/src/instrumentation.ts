@@ -25,7 +25,7 @@ import {
   resolvePageRouteAttribution,
   warnOnAttributionConflict,
 } from './attributionResolver';
-import { FaroMetaAttributesSpanProcessor } from './faroMetaAttributesSpanProcessor';
+import { createSampledSpanProcessor } from './faroMetaAttributesSpanProcessor';
 import { FaroPausablePropagator } from './faroPausablePropagator';
 import { FaroTraceExporter } from './faroTraceExporter';
 import { getDefaultOTELInstrumentations } from './getDefaultOTELInstrumentations';
@@ -897,7 +897,7 @@ export class TracingInstrumentation extends BaseInstrumentation {
   }
 
   private createDefaultSpanProcessor(lifecycle?: TracingLifecycle) {
-    return new FaroMetaAttributesSpanProcessor(
+    return createSampledSpanProcessor(
       new BatchSpanProcessor(
         lifecycle
           ? new TracingLifecycleExporter(new FaroTraceExporter({ api: this.api }), lifecycle)

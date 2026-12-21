@@ -1,4 +1,4 @@
-import type { MetaOverrides, Metas, MetaSession } from '../metas/types';
+import type { Meta, MetaOverrides, Metas, MetaSession } from '../metas/types';
 import type { TransportItem } from '../transports/types';
 
 export type TransportInterceptor = (item: TransportItem, next: (item: TransportItem) => void) => void;
@@ -21,6 +21,8 @@ export type SessionMetaUpdate =
 
 /** SDK coordination only; deliberately separate from the public Metas object. */
 export interface InternalMetas {
+  /** Span-start metadata keyed by the trace payload or derived event's span context. */
+  traceMetas?: WeakMap<object, Meta>;
   /** Installs the sole interceptor and returns a cleanup function for that interceptor. */
   setInterceptor: (interceptor: TransportInterceptor) => () => void;
   intercept: (item: TransportItem, next: (item: TransportItem) => void) => void;
@@ -55,6 +57,7 @@ export function getInternalMetas(metas: Metas): InternalMetas {
     let currentSession: CreatedSession | undefined;
 
     internal = {
+      traceMetas: new WeakMap(),
       setInterceptor: (nextInterceptor) => {
         if (interceptor) {
           throw new Error('A transport interceptor is already installed');

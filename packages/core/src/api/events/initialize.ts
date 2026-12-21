@@ -2,6 +2,7 @@ import type { Config } from '../../config';
 import { getInternalMetas } from '../../internal';
 import type { InternalLogger } from '../../internalLogger';
 import { captureMetas, type Metas } from '../../metas';
+import { markMetaCaptured } from '../../metas/capture';
 import { TransportItemType } from '../../transports';
 import type { TransportItem, Transports } from '../../transports';
 import type { UnpatchedConsole } from '../../unpatchedConsole';
@@ -69,7 +70,8 @@ export function initializeEventsAPI({
       }
 
       const previousPayload = lastPayload;
-      const meta = captureMetas(metas);
+      const captured = spanContext && getInternalMetas(metas).traceMetas?.get(spanContext);
+      const meta = captured ? markMetaCaptured({ ...captured }) : captureMetas(metas);
       // Capture can emit a nested event. Preserve dedupe without committing a failed capture.
       if (lastPayload !== previousPayload && !skipDedupe && config.dedupe && deepEqual(testingPayload, lastPayload)) {
         return;
@@ -83,7 +85,9 @@ export function initializeEventsAPI({
 
       internalLogger.debug('Pushing event\n', item);
 
-      if (!addItemToUserActionBuffer(userActionsApi.getActiveUserAction(), item)) {
+      // A delayed HTTP event must not join an action in a subsequent session.
+      const crossedSession = captured && captured.session?.id !== metas.value.session?.id;
+      if (crossedSession || !addItemToUserActionBuffer(userActionsApi.getActiveUserAction(), item)) {
         transports.execute(item);
       }
     } catch (err) {

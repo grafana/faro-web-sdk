@@ -4,9 +4,11 @@ import { ESpanKind, type IResourceSpans } from '@opentelemetry/otlp-transformer/
 import { unknownString } from '@grafana/faro-web-sdk';
 import type { API, EventAttributes as FaroEventAttributes } from '@grafana/faro-web-sdk';
 
+import type { SpanOwner } from './faroMetaAttributesSpanProcessor';
+
 const DURATION_NS_KEY = 'duration_ns';
 
-export function sendFaroEvents(resourceSpans: IResourceSpans[] = [], api: API): void {
+export function sendFaroEvents(resourceSpans: IResourceSpans[] = [], api: API, owner?: SpanOwner): void {
   for (const resourceSpan of resourceSpans) {
     const { scopeSpans } = resourceSpan;
 
@@ -46,6 +48,7 @@ export function sendFaroEvents(resourceSpans: IResourceSpans[] = [], api: API): 
           }
         }
 
+        owner?.traceMetas.set(spanContext, owner.meta);
         api.pushEvent(`faro.tracing.${eventName}`, faroEventAttributes, undefined, {
           spanContext,
           // Convert nanoseconds to milliseconds
