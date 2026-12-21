@@ -162,35 +162,40 @@ export class ReliableDeliveryQueue {
     };
   }
 
-  /** Transfer a slot to the oldest waiter. Waiting work owns no delivery slot or worker. */
-  waitForCapacity(
+  /**
+   * Each producer bounds its own backlog, but all waiters share one FIFO.
+   * Waiting work owns no delivery slot or worker until a reservation transfers.
+   */
+  createCapacityWaiter(
     limit: number,
-    timeoutMs: number,
-    signal?: AbortSignal | null
-  ): Promise<DeliveryReservation | undefined> {
-    if (signal?.aborted) {
-      return Promise.resolve(undefined);
-    }
-    const available = this.reserve();
-    if (available) {
-      return Promise.resolve(available);
-    }
-    if (this.admissionWaiters.size >= limit) {
-      return Promise.resolve(undefined);
-    }
-    return new Promise((resolve) => {
-      const finish = (reservation?: DeliveryReservation) => {
-        this.admissionWaiters.delete(admit);
-        clearTimeout(timeout);
-        signal?.removeEventListener('abort', cancel);
-        resolve(reservation);
-      };
-      const admit = () => finish(this.reserve());
-      const cancel = () => finish();
-      const timeout = setTimeout(cancel, timeoutMs);
-      this.admissionWaiters.add(admit);
-      signal?.addEventListener('abort', cancel);
-    });
+    timeoutMs: number
+  ): (signal?: AbortSignal | null) => Promise<DeliveryReservation | undefined> {
+    let pending = 0;
+    return (signal) => {
+      if (signal?.aborted || pending >= limit) {
+        return Promise.resolve(undefined);
+      }
+      const available = this.reserve();
+      if (available) {
+        return Promise.resolve(available);
+      }
+
+      return new Promise((resolve) => {
+        const finish = (reservation?: DeliveryReservation) => {
+          pending--;
+          this.admissionWaiters.delete(admit);
+          clearTimeout(timeout);
+          signal?.removeEventListener('abort', cancel);
+          resolve(reservation);
+        };
+        const admit = () => finish(this.reserve());
+        const cancel = () => finish();
+        const timeout = setTimeout(cancel, timeoutMs);
+        pending++;
+        this.admissionWaiters.add(admit);
+        signal?.addEventListener('abort', cancel);
+      });
+    };
   }
 
   flush(): void {

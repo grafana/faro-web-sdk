@@ -28,8 +28,6 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
 const RETRYABLE_STATUS_CODES = new Set([408, 425, 429, 500, 502, 503, 504]);
 const WAIT_INTERVAL_STATUS_CODES = new Set([429, 503]);
 const BEACON_BODY_SIZE_LIMIT = 60000;
-// Allow one waiting drain even behind 30 split spans and their 30 HTTP events.
-const ADAPTIVE_WAITER_LIMIT = 61;
 const ADAPTIVE_BODY_SIZE_LIMIT = 10 * 1024 * 1024;
 // Cap the whole split tree, including when a proxy rejects every request.
 const MAX_ADAPTIVE_413_SPLITS = 8;
@@ -136,6 +134,7 @@ export class FetchTransport extends BaseTransport {
     // A single consumer per destination drains the adapter's bounded FIFO. The caller
     // appends live groups behind held groups and retains ownership until admission.
     // FIFO applies to handoff only. Async preparation and network completion may reorder requests.
+    const waitForAdaptiveCapacity = this.deliveryQueue.createCapacityWaiter(1, DEFAULT_REQUEST_TIMEOUT_MS);
     let draining = false;
     adaptiveDelivery.set(this, async (groups, paused, signal) => {
       if (draining) {
@@ -160,11 +159,7 @@ export class FetchTransport extends BaseTransport {
           }
           reservation ??= this.deliveryQueue.reserve();
           if (!reservation) {
-            reservation = await this.deliveryQueue.waitForCapacity(
-              ADAPTIVE_WAITER_LIMIT,
-              DEFAULT_REQUEST_TIMEOUT_MS,
-              signal
-            );
+            reservation = await waitForAdaptiveCapacity(signal);
             if (!reservation) {
               return signal.aborted ? 'cancelled' : 'timeout';
             }
