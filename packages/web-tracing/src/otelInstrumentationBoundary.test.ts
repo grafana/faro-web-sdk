@@ -2,8 +2,8 @@ import { type Context, context, propagation, trace } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import type { FetchInstrumentation as FetchInstrumentationClass } from '@opentelemetry/instrumentation-fetch';
 import type { XMLHttpRequestInstrumentation as XMLHttpRequestInstrumentationClass } from '@opentelemetry/instrumentation-xml-http-request';
-import { BasicTracerProvider, SamplingDecision, StackContextManager } from '@opentelemetry/sdk-trace-web';
-import type { ReadableSpan, Span as SDKSpan, SpanProcessor } from '@opentelemetry/sdk-trace-web';
+import { SamplingDecision, StackContextManager, TracerProvider } from '@opentelemetry/sdk-trace';
+import type { ReadableSpan, Span as SDKSpan, SpanProcessor } from '@opentelemetry/sdk-trace';
 import { ATTR_URL_FULL } from '@opentelemetry/semantic-conventions';
 
 import { FaroPausablePropagator } from './faroPausablePropagator';
@@ -125,7 +125,7 @@ describe('installed OTel network instrumentation boundary', () => {
     jest.useFakeTimers();
 
     const processor = new StartedSpanProcessor();
-    const provider = new BasicTracerProvider({ spanProcessors: [processor] });
+    const provider = new TracerProvider({ spanProcessors: [processor] });
     const tracer = provider.getTracer('boundary-test');
     const instrumentation = new FetchInstrumentation({ enabled: false });
     const originalFetch = globalThis.fetch;
@@ -178,7 +178,7 @@ describe('installed OTel network instrumentation boundary', () => {
 
     let paused = false;
     const processor = new StartedSpanProcessor();
-    const provider = new BasicTracerProvider({
+    const provider = new TracerProvider({
       sampler: {
         shouldSample: () => ({
           decision: paused ? SamplingDecision.NOT_RECORD : SamplingDecision.RECORD_AND_SAMPLED,
@@ -243,7 +243,7 @@ describe('installed OTel network instrumentation boundary', () => {
   it('lets excluded and paused XHRs reach native networking without Faro capture or headers', () => {
     let paused = false;
     const processor = new StartedSpanProcessor();
-    const provider = new BasicTracerProvider({
+    const provider = new TracerProvider({
       sampler: {
         shouldSample: () => ({
           decision: paused ? SamplingDecision.NOT_RECORD : SamplingDecision.RECORD_AND_SAMPLED,
@@ -294,7 +294,7 @@ describe('installed OTel network instrumentation boundary', () => {
 
   it('records why XHR disable must wait for pending requests to drain', () => {
     const processor = new StartedSpanProcessor();
-    const provider = new BasicTracerProvider({ spanProcessors: [processor] });
+    const provider = new TracerProvider({ spanProcessors: [processor] });
     const instrumentation = new XMLHttpRequestInstrumentation({ enabled: false });
 
     try {
@@ -323,7 +323,7 @@ describe('installed OTel network instrumentation boundary', () => {
 
   it('exposes xhr url.full when open creates the span and preserves the active parent', () => {
     const processor = new StartedSpanProcessor();
-    const provider = new BasicTracerProvider({ spanProcessors: [processor] });
+    const provider = new TracerProvider({ spanProcessors: [processor] });
     const tracer = provider.getTracer('boundary-test');
     const instrumentation = new XMLHttpRequestInstrumentation({ enabled: false });
     const requestUrl = '/api/orders?item=1';
@@ -353,7 +353,7 @@ describe('installed OTel network instrumentation boundary', () => {
     jest.useFakeTimers();
 
     const processor = new StartedSpanProcessor();
-    const provider = new BasicTracerProvider({ spanProcessors: [processor] });
+    const provider = new TracerProvider({ spanProcessors: [processor] });
     const crossOriginUrl = 'https://cors-live.example.test/orders';
     let livePatterns: Array<string | RegExp> = [];
     const liveView: Array<string | RegExp> = [];

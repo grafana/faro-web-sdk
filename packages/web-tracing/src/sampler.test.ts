@@ -1,4 +1,4 @@
-import { SamplingDecision } from '@opentelemetry/sdk-trace-web';
+import { SamplingDecision } from '@opentelemetry/sdk-trace';
 
 import { initializeFaro } from '@grafana/faro-core/src/initialize';
 import { getInternalMetas } from '@grafana/faro-core/src/internal';
