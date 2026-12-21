@@ -9,6 +9,7 @@ import {
 } from '../../instrumentations/session/sessionManager';
 import type { FaroUserSession } from '../../instrumentations/session/sessionManager';
 
+import { adaptiveDelivery } from './adaptiveDelivery';
 import { FetchTransport } from './transport';
 import type { FetchTransportOptions } from './types';
 
@@ -80,6 +81,263 @@ describe('reliable FetchTransport', () => {
   afterEach(() => {
     jest.useRealTimers();
     jest.restoreAllMocks();
+  });
+
+  it.each([
+    [2, 0, 40, 1],
+    [30, 11, 20, 50],
+  ])('admits adaptive groups with capacity %i and %i occupied', async (bufferSize, occupied, count, size) => {
+    const { transport, internalLogger } = createTransport({ bufferSize });
+    const busy = Array.from({ length: occupied }, () => transport.promiseBuffer.add(async () => undefined));
+    const groups = Array.from({ length: count }, (_, group) =>
+      Array.from({ length: size }, (_, offset) => ({
+        ...item,
+        payload: { ...item.payload, message: String(group * size + offset) },
+      }))
+    );
+    const fifo = [...groups];
+    expect(await adaptiveDelivery.get(transport)!(fifo, () => false, new AbortController().signal)).toBe('drained');
+    expect(fifo).toHaveLength(0);
+    await jest.advanceTimersByTimeAsync(0);
+    await Promise.all(busy);
+    const sent = fetchMock.mock.calls.flatMap(([, init]) =>
+      JSON.parse(String(init.body)).logs.map((log: LogEvent) => log.message)
+    );
+    expect(sent).toHaveLength(count * size);
+    expect(sent).toEqual(groups.flat().map((entry) => entry.payload.message));
+    expect(internalLogger.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [1, 0],
+    [0, 1],
+    [Number.NaN, 1],
+    [1, Number.POSITIVE_INFINITY],
+  ])('refuses invalid adaptive capacity (%s, %s) before admission', async (bufferSize, concurrency) => {
+    const { transport } = createTransport({ bufferSize, concurrency });
+    const groups = [[item], [item]];
+    const controller = new AbortController();
+    const result = adaptiveDelivery.get(transport)!(groups, () => false, controller.signal);
+    controller.abort();
+    expect(await result).toBe('unsupported');
+    expect(groups).toEqual([[item], [item]]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('splits adaptive bodies on exact UTF-8 bytes, skips a single oversized item and preserves the rest', async () => {
+    const { transport, internalLogger } = createTransport({ bufferSize: 1 });
+    const sized = (bytes: number) => {
+      const empty = { ...item, payload: { ...item.payload, message: '' } };
+      const length = bytes - new TextEncoder().encode(JSON.stringify(getTransportBody([empty]))).length;
+      const message = '界'.repeat(Math.floor(length / 3)) + 'x'.repeat(length % 3);
+      return { ...item, payload: { ...item.payload, message } };
+    };
+    const exact = 10 * 1024 * 1024;
+    const groups = [[sized(exact), sized(exact + 1), item]];
+    const controller = new AbortController();
+    await adaptiveDelivery.get(transport)!(groups, () => false, controller.signal);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(new TextEncoder().encode(String(fetchMock.mock.calls[0]![1].body)).length).toBe(exact);
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1].body))).toEqual(getTransportBody([item]));
+    expect(internalLogger.error).toHaveBeenCalledTimes(1);
+    expect(internalLogger.error).toHaveBeenCalledWith(expect.any(String), 'Adaptive item exceeds request byte limit', {
+      bytes: exact + 1,
+    });
+  });
+
+  it('gives each split a distinct idempotency key and bounds a stream of 413 responses', async () => {
+    const { transport, internalLogger } = createTransport({ bufferSize: 1 });
+    fetchMock.mockResolvedValue(response(413));
+    const groups = [Array.from({ length: 64 }, () => item)];
+    await adaptiveDelivery.get(transport)!(groups, () => false, new AbortController().signal);
+    await jest.advanceTimersByTimeAsync(0);
+    const keys = fetchMock.mock.calls.map(([, init]) => (init.headers as Record<string, string>)['Idempotency-Key']);
+    expect(keys).toHaveLength(17);
+    expect(new Set(keys).size).toBe(17);
+    expect(internalLogger.error).toHaveBeenCalledTimes(9);
+    expect(internalLogger.error).toHaveBeenCalledWith(
+      expect.any(String),
+      'Permanent delivery failure',
+      expect.objectContaining({ status: 413, attempts: 1 })
+    );
+    // All split attempts must release their shared admission slot.
+    fetchMock.mockResolvedValue(response(202));
+    await transport.send([item]);
+    expect(fetchMock).toHaveBeenCalledTimes(18);
+  });
+
+  it('respects the shared keepalive budget on pagehide and reuses it on restore', async () => {
+    const first = createTransport().transport;
+    const second = createTransport().transport;
+    const large = { ...item, payload: { ...item.payload, message: 'x'.repeat(32_000) } };
+    let unblock!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    fetchMock.mockImplementationOnce(async () => {
+      await gate;
+      return response(202);
+    });
+    const sending = first.send([large]);
+    const drain = adaptiveDelivery.get(second)!;
+    const signal = new AbortController().signal;
+    try {
+      await jest.advanceTimersByTimeAsync(0);
+      window.dispatchEvent(new Event('pagehide'));
+      await drain([[large]], () => false, signal);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMock.mock.calls.map(([, options]) => options.keepalive)).toEqual([true, false]);
+    } finally {
+      unblock();
+      await sending;
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    }
+    await drain([[large]], () => false, signal);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetchMock.mock.calls.map(([, options]) => options.keepalive)).toEqual([true, false, true]);
+  });
+
+  it('keeps ordinary HTTP 413 handling terminal', async () => {
+    const { transport, internalLogger } = createTransport();
+    fetchMock.mockResolvedValue(response(413));
+    await transport.send([item, item]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(internalLogger.error).toHaveBeenCalledWith(
+      expect.any(String),
+      'Permanent delivery failure',
+      expect.objectContaining({ status: 413, attempts: 1 })
+    );
+  });
+
+  it('stops split attempts when the adapter cancels after admission', async () => {
+    const { transport, internalLogger } = createTransport({ bufferSize: 1 });
+    const controller = new AbortController();
+    fetchMock.mockImplementationOnce(async () => {
+      controller.abort();
+      return response(413);
+    });
+    await adaptiveDelivery.get(transport)!([[item, item]], () => false, controller.signal);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(internalLogger.error).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('cancelled'), {
+      unsent: 2,
+    });
+    await transport.send([item]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('retains the backlog on pause and appends live data behind it', async () => {
+    const { transport } = createTransport({ bufferSize: 1 });
+    const drain = adaptiveDelivery.get(transport)!;
+    const groups = [[item], [item]];
+    let paused = false;
+    const result = drain(groups, () => paused, new AbortController().signal);
+    expect(groups).toHaveLength(1);
+    paused = true;
+    const live = [{ ...item, payload: { ...item.payload, message: 'live' } }];
+    groups.push(live);
+    expect(await drain(groups, () => false, new AbortController().signal)).toBe('busy');
+    expect(await result).toBe('paused');
+    expect(groups).toEqual([[item], live]);
+    expect(await drain(groups, () => false, new AbortController().signal)).toBe('drained');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).logs[0].message)).toEqual([
+      'hello',
+      'hello',
+      'live',
+    ]);
+  });
+
+  it('leaves groups with the caller when a custom buffer controls admission', async () => {
+    const { transport } = createTransport();
+    transport.promiseBuffer = { add: jest.fn() };
+    const groups = [[item]];
+    expect(await adaptiveDelivery.get(transport)!(groups, () => false, new AbortController().signal)).toBe(
+      'unsupported'
+    );
+    expect(groups).toEqual([[item]]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('bounds a blocked drain and returns only the unadmitted tail to the caller', async () => {
+    const { transport } = createTransport({ bufferSize: 1, requestTimeoutMs: 0 });
+    const drain = adaptiveDelivery.get(transport)!;
+    let unblock!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    fetchMock.mockImplementationOnce(async () => {
+      await gate;
+      return response(202);
+    });
+    const tail = [{ ...item, payload: { ...item.payload, message: 'tail' } }];
+    const groups = [[item], tail];
+    const signal = new AbortController().signal;
+    try {
+      const result = drain(groups, () => false, signal);
+      expect(groups).toEqual([tail]);
+      await jest.advanceTimersByTimeAsync(10000);
+      expect(await result).toBe('timeout');
+      expect(groups).toEqual([tail]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      unblock();
+    }
+    await jest.advanceTimersByTimeAsync(0);
+    expect(await drain(groups, () => false, signal)).toBe('drained');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).logs[0].message)).toEqual([
+      'hello',
+      'tail',
+    ]);
+  });
+
+  it.each(['removed', 'replaced'])('releases an unused reservation if the backlog or buffer was %s', async (change) => {
+    const { transport } = createTransport({ bufferSize: 1 });
+    const drain = adaptiveDelivery.get(transport)!;
+    const buffer = transport.promiseBuffer;
+    const busy = buffer.add(async () => undefined);
+    const groups = [[item]];
+    const signal = new AbortController().signal;
+    const result = drain(groups, () => false, signal);
+    if (change === 'removed') {
+      groups.splice(0);
+    } else {
+      transport.promiseBuffer = { add: jest.fn() };
+    }
+    await busy;
+    expect(await result).toBe(change === 'removed' ? 'drained' : 'unsupported');
+    expect(fetchMock).not.toHaveBeenCalled();
+    transport.promiseBuffer = buffer;
+    expect(await drain([[item]], () => false, signal)).toBe('drained');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a blocked drain without consuming the backlog or blocking reuse', async () => {
+    const { transport } = createTransport({ bufferSize: 1 });
+    const drain = adaptiveDelivery.get(transport)!;
+    let release!: () => void;
+    const busy = transport.promiseBuffer.add(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        })
+    );
+    const controller = new AbortController();
+    const groups = [[item]];
+    const pending = drain(groups, () => false, controller.signal);
+    controller.abort();
+    expect(await pending).toBe('cancelled');
+    expect(groups).toEqual([[item]]);
+    const resumed = drain(groups, () => false, new AbortController().signal);
+    release();
+    await busy;
+    expect(await resumed).toBe('drained');
+    expect(groups).toHaveLength(0);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('retries transient failures with the exact body and idempotency key', async () => {

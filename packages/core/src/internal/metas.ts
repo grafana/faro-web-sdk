@@ -33,6 +33,8 @@ export interface InternalMetas {
   notifySessionUpdate: (update: SessionMetaUpdate) => void;
   /** Filter signals before API deduplication and buffering, without blocking metadata updates. */
   shouldCapture: () => boolean;
+  /** Set by Core transports for already approved items released outside live batching. */
+  prepareForRelease?: (item: TransportItem) => TransportItem | undefined;
   addCaptureFilter: (filter: () => boolean) => void;
   removeCaptureFilter: (filter: () => boolean) => void;
 }
