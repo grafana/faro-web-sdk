@@ -33,7 +33,11 @@ export class RoutingTracerProvider implements TracerProvider {
   shouldSuppressContext(injectionContext: Context): boolean {
     const span = trace.getSpan(injectionContext);
     const resolution = span ? this.requestDecisions.get(span) : undefined;
-    return resolution?.suppressed === true || resolution?.shouldSuppress?.() === true;
+    return (
+      resolution?.suppressed === true ||
+      resolution?.shouldSuppress?.() === true ||
+      resolution?.registration?.shouldSuppressTraceContext?.() === true
+    );
   }
 
   shouldSuppressActiveSpan(): boolean {

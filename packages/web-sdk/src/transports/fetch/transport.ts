@@ -10,6 +10,7 @@ import {
 import type { Config, Patterns, PromiseBuffer, PromiseProducer, TransportItem } from '@grafana/faro-core';
 
 import { getSessionManagerByConfig } from '../../instrumentations/session/sessionManager';
+import { getSessionExtension } from '../../instrumentations/session/sessionManager/createSessionManager';
 import { getUserSessionUpdater } from '../../instrumentations/session/sessionManager/sessionManagerUtils';
 import { parseHttpDate } from '../../utils/httpDate';
 
@@ -454,7 +455,12 @@ export class FetchTransport extends BaseTransport {
       return;
     }
 
-    getUserSessionUpdater({ fetchUserSession, storeUserSession })({ forceSessionExtend: true });
+    const extend = getSessionExtension(this.metas);
+    if (extend) {
+      extend();
+    } else {
+      getUserSessionUpdater({ fetchUserSession, storeUserSession })({ forceSessionExtend: true });
+    }
     logDebug('Session expired; created new session.');
   }
 }

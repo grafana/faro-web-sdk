@@ -1,8 +1,9 @@
 import { dateNow, deepEqual, EVENT_OVERRIDES_SERVICE_NAME, faro, genShortID, isEmpty } from '@grafana/faro-core';
 import type { Meta, MetaOverrides } from '@grafana/faro-core';
-import { getInternalMetas } from '@grafana/faro-core/internal';
+import { getInternalMetas, type SessionCreatedReason } from '@grafana/faro-core/internal';
 
 import { isLocalStorageAvailable, isSessionStorageAvailable } from '../../../utils';
+import type { SessionSampling } from '../samplingAdapter';
 
 import { SESSION_EXPIRATION_TIME, SESSION_INACTIVITY_TIME } from './sessionConstants';
 import type { FaroUserSession, SessionContext } from './types';
@@ -50,24 +51,43 @@ export function isUserSessionValid(session: FaroUserSession | null): boolean {
   return inactivityPeriodValid;
 }
 
+/** A session owner must accept the initial state before it can be stored or used. */
+export function notifySessionCreated(
+  context: SessionContext,
+  session: FaroUserSession,
+  reason: SessionCreatedReason,
+  sampling?: SessionSampling
+): boolean {
+  getInternalMetas(context.metas).notifySessionCreated(session, reason);
+  return !sampling?.blocked();
+}
+
 type GetUserSessionUpdaterParams = {
   storeUserSession: (session: FaroUserSession) => void;
   fetchUserSession: () => FaroUserSession | null;
+  sampling?: SessionSampling;
   // Silently adopt another tab's session into in-memory metas (cross-tab sync).
   // Optional: only the valid (non-force-extend) branch uses it.
   adoptSession?: (sessionMeta: NonNullable<FaroUserSession['sessionMeta']>) => void;
   updateInterval?: number;
 };
 
-type UpdateSessionParams = { forceSessionExtend?: boolean; refreshActivity?: boolean };
+type UpdateSessionParams = {
+  forceSessionExtend?: boolean;
+  refreshActivity?: boolean;
+  forceRead?: boolean;
+  readOnly?: boolean;
+};
 
 export function getUserSessionUpdater(
-  { fetchUserSession, storeUserSession, adoptSession, updateInterval = 0 }: GetUserSessionUpdaterParams,
+  { fetchUserSession, storeUserSession, adoptSession, sampling, updateInterval = 0 }: GetUserSessionUpdaterParams,
   context: SessionContext = faro
 ): (options?: UpdateSessionParams) => void {
   let nextUpdate = 0;
   return function updateSession({
     forceSessionExtend = false,
+    forceRead = false,
+    readOnly = false,
     refreshActivity = true,
   }: UpdateSessionParams = {}): void {
     if (!fetchUserSession || !storeUserSession) {
@@ -75,14 +95,17 @@ export function getUserSessionUpdater(
     }
 
     const now = dateNow();
-    if (!forceSessionExtend && now < nextUpdate && nextUpdate - now <= updateInterval) {
+    if (!forceRead && !forceSessionExtend && now < nextUpdate && nextUpdate - now <= updateInterval) {
       return;
     }
 
     const sessionTrackingConfig = context.config.sessionTracking;
     const isPersistentSessions = sessionTrackingConfig?.persistent;
 
-    if ((isPersistentSessions && !isLocalStorageAvailable) || (!isPersistentSessions && !isSessionStorageAvailable)) {
+    if (
+      !sampling &&
+      ((isPersistentSessions && !isLocalStorageAvailable) || (!isPersistentSessions && !isSessionStorageAvailable))
+    ) {
       return;
     }
 
@@ -96,22 +119,33 @@ export function getUserSessionUpdater(
     );
 
     if (forceSessionExtend === false && isUserSessionValid(sessionFromStorage)) {
+      if (sampling && !sampling.reconcile(sessionFromStorage!)) {
+        return;
+      }
       // Another tab rotated the shared session; adopt it so we stop emitting the stale id.
       const inMemorySessionId = context.metas.value.session?.id;
       if (
         adoptSession != null &&
         sessionFromStorage!.sessionMeta != null &&
-        sessionFromStorage!.sessionId !== inMemorySessionId
+        (sessionFromStorage!.sessionId !== inMemorySessionId ||
+          (sampling && !sampling.isCurrent(sessionFromStorage!.sessionId, sessionFromStorage!.started)))
       ) {
-        getInternalMetas(context.metas).notifySessionCreated(sessionFromStorage!, 'resume');
+        sampling?.beforeReplace();
+        if (!notifySessionCreated(context, sessionFromStorage!, 'resume', sampling)) {
+          return;
+        }
         if (refreshActivity) {
-          storeUserSession({ ...sessionFromStorage!, lastActivity: now });
+          recordActivity(sessionFromStorage!, now, storeUserSession, sampling);
         }
         adoptSession(sessionFromStorage!.sessionMeta);
       } else if (refreshActivity) {
-        storeUserSession({ ...sessionFromStorage!, lastActivity: now });
+        recordActivity(sessionFromStorage!, now, storeUserSession, sampling);
       }
     } else {
+      if (readOnly) {
+        return;
+      }
+      sampling?.beforeReplace();
       let newSession = addSessionMetadataToNextSession(
         createUserSessionObject({}, context),
         sessionFromStorage,
@@ -119,7 +153,9 @@ export function getUserSessionUpdater(
       );
       nextUpdate = now + updateInterval;
 
-      getInternalMetas(context.metas).notifySessionCreated(newSession, 'rotate');
+      if (!notifySessionCreated(context, newSession, 'rotate', sampling)) {
+        return;
+      }
       storeUserSession(newSession);
 
       context.api?.setSession(newSession.sessionMeta);
@@ -128,11 +164,26 @@ export function getUserSessionUpdater(
   };
 }
 
+function recordActivity(
+  session: FaroUserSession,
+  now: number,
+  store: GetUserSessionUpdaterParams['storeUserSession'],
+  sampling?: SessionSampling
+): void {
+  const update = { ...session, lastActivity: now };
+  if (sampling) {
+    sampling.storage.refresh(update, 'lastActivity');
+  } else {
+    store(update);
+  }
+}
+
 export function getUserSessionActivityRecorder({
+  sampling,
   fetchUserSession,
   storeUserSession,
   updateInterval = 0,
-}: Pick<GetUserSessionUpdaterParams, 'fetchUserSession' | 'storeUserSession' | 'updateInterval'>): (
+}: Pick<GetUserSessionUpdaterParams, 'fetchUserSession' | 'storeUserSession' | 'updateInterval' | 'sampling'>): (
   sessionId: string
 ) => void {
   let lastSessionId: string | undefined;
@@ -148,10 +199,14 @@ export function getUserSessionActivityRecorder({
     const session = fetchUserSession();
     // Accepted old batches must not refresh a replacement session or resurrect
     // an expired one. This path records activity only; it never rotates.
-    if (session?.sessionId !== sessionId || !isUserSessionValid(session)) {
+    if (
+      session?.sessionId !== sessionId ||
+      !isUserSessionValid(session) ||
+      (sampling && !sampling.isCurrent(sessionId, session.started))
+    ) {
       return;
     }
-    storeUserSession({ ...session, lastActivity: now });
+    recordActivity(session, now, storeUserSession, sampling);
   };
 }
 
@@ -189,12 +244,13 @@ export function addSessionMetadataToNextSession(
 }
 
 type GetUserSessionMetaUpdateHandlerParams = {
+  sampling?: SessionSampling;
   storeUserSession: (session: FaroUserSession) => void;
   fetchUserSession: () => FaroUserSession | null;
 };
 
 export function getSessionMetaUpdateHandler(
-  { fetchUserSession, storeUserSession }: GetUserSessionMetaUpdateHandlerParams,
+  { fetchUserSession, storeUserSession, sampling }: GetUserSessionMetaUpdateHandlerParams,
   context: SessionContext = faro
 ) {
   let isSyncing = false;
@@ -206,7 +262,17 @@ export function getSessionMetaUpdateHandler(
     const session = meta.session;
     const sessionFromSessionStorage = fetchUserSession();
 
-    let sessionId = session?.id;
+    const sessionId = session?.id;
+    // Unrelated metadata changes can arrive before another tab's storage event.
+    // Only an explicit replacement may supersede a different stored owner.
+    if (
+      sessionId &&
+      sampling?.isCurrent(sessionId) &&
+      (sessionId !== sessionFromSessionStorage?.sessionId ||
+        !sampling.isCurrent(sessionId, sessionFromSessionStorage.started))
+    ) {
+      return;
+    }
     const sessionAttributes = session?.attributes;
     const sessionOverrides = session?.overrides;
 
@@ -227,7 +293,7 @@ export function getSessionMetaUpdateHandler(
             context
           );
 
-      if (isCurrentSession && typeof userSession.isSampled === 'boolean') {
+      if (!sampling && isCurrentSession && typeof userSession.isSampled === 'boolean') {
         userSession.sessionMeta.attributes ??= {};
         userSession.sessionMeta.attributes['isSampled'] = String(userSession.isSampled);
       }
@@ -240,10 +306,14 @@ export function getSessionMetaUpdateHandler(
         delete userSession.sessionMeta.attributes['previousSession'];
       }
 
-      if (!isCurrentSession) {
-        getInternalMetas(context.metas).notifySessionCreated(userSession, 'explicit');
+      if (!isCurrentSession && !notifySessionCreated(context, userSession, 'explicit', sampling)) {
+        return;
       }
-      storeUserSession(userSession);
+      if (sampling && isCurrentSession) {
+        sampling.storage.refresh(userSession, 'sessionMeta');
+      } else {
+        storeUserSession(userSession);
+      }
       sendOverrideEvent(context, hasSessionOverridesChanged, sessionOverrides, storedSessionMetaOverrides);
 
       isSyncing = true;

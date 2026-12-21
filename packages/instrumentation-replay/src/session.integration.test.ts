@@ -1,9 +1,15 @@
 import { initializeFaro, type MetaSession, type TransportBody } from '@grafana/faro-core';
+import { getInternalMetas } from '@grafana/faro-core/internal';
 import { mockConfig } from '@grafana/faro-core/src/testUtils';
 import { EventType } from '@grafana/rrweb-types';
 
 import { makeCoreConfig } from '../../../packages/web-sdk/src/config/makeCoreConfig';
 import { SessionInstrumentation } from '../../../packages/web-sdk/src/instrumentations/session/instrumentation';
+import { setSamplingAdapter } from '../../../packages/web-sdk/src/instrumentations/session/samplingAdapter';
+import type {
+  AdoptSampling,
+  SamplingStorage,
+} from '../../../packages/web-sdk/src/instrumentations/session/samplingStore';
 import {
   SESSION_EXPIRATION_TIME,
   SESSION_INACTIVITY_TIME,
@@ -166,6 +172,295 @@ describe.each([true, false])('Replay through Fetch with persistent=%s', (persist
       }
     }
   });
+
+  it('does not let opaque storage override a legacy Replay rate of zero', async () => {
+    const storage = persistent ? window.localStorage : window.sessionStorage;
+    storage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        sessionId: 'legacy',
+        started: Date.now(),
+        lastActivity: Date.now(),
+        sampling: { outcome: 'kept', replay: 'kept' },
+        sessionMeta: { id: 'legacy' },
+      })
+    );
+    replay = new ReplayInstrumentation({ recordAfter: 'DOMContentLoaded', samplingRate: 0 });
+    const faro = initializeFaro(
+      makeCoreConfig(
+        mockConfig({
+          instrumentations: [new SessionInstrumentation(), replay],
+          sessionTracking: { enabled: true, persistent, samplingRate: 1 },
+          transports: [new FetchTransport({ url: 'https://collector.test/collect', requestTimeoutMs: 0 })],
+        })
+      )!
+    );
+    try {
+      await flush();
+      expect(recordings()).toHaveLength(0);
+      expect(JSON.parse(storage.getItem(STORAGE_KEY)!).sampling).toEqual({ outcome: 'kept', replay: 'kept' });
+    } finally {
+      faro.instrumentations.remove(...faro.instrumentations.instrumentations);
+    }
+  });
+
+  function adaptive(
+    id: string,
+    persistentSession: boolean,
+    samplingRate: number,
+    metadataOnly = false,
+    adopt: AdoptSampling = () => undefined
+  ) {
+    const session = new SessionInstrumentation();
+    const recorder = new ReplayInstrumentation({ recordAfter: 'DOMContentLoaded', samplingRate });
+    let store!: SamplingStorage;
+    setSamplingAdapter(session, (updates) => {
+      store = updates;
+      return {
+        resume: () => 'accept',
+        adopt,
+        start: () => ({ sampling: 'initial', view: { outcome: 'pending', traceSampled: false, triggerable: true } }),
+        intercept: (item, next) => next(item),
+        finish: () => undefined,
+      };
+    });
+    const faro = initializeFaro(
+      makeCoreConfig(
+        mockConfig({
+          instrumentations: [session],
+          sessionTracking: { enabled: true, persistent: persistentSession, session: { id } },
+          transports: [new FetchTransport({ url: 'https://collector.test/collect', requestTimeoutMs: 0 })],
+        })
+      )!
+    );
+    // Model a metadata-only Replay consumer. The source-version matrix runs separately.
+    if (metadataOnly) {
+      Reflect.deleteProperty(getInternalMetas(faro.metas), 'addSessionSamplingListener');
+    }
+    faro.instrumentations.add(recorder);
+    const storage = persistentSession ? window.localStorage : window.sessionStorage;
+    return {
+      faro,
+      recorder,
+      keep() {
+        return store.update(JSON.parse(storage.getItem(STORAGE_KEY)!), {
+          sampling: 'decision',
+          view: { outcome: 'kept', replay: 'kept', traceSampled: true, triggerable: false },
+        });
+      },
+      remove: () => faro.instrumentations.remove(...faro.instrumentations.instrumentations),
+    };
+  }
+
+  it('isolates same-ID upgrades and cancels a deferred start on Replay teardown', async () => {
+    const first = adaptive('same', persistent, 0);
+    const second = adaptive('same', !persistent, 0);
+    try {
+      await flush();
+      expect(recordings()).toEqual([]);
+      expect(first.keep()).toBe('saved');
+      first.faro.instrumentations.remove(first.recorder);
+      await flush();
+      expect(recordings()).toEqual([]);
+      expect(second.keep()).toBe('saved');
+      await flush();
+      expect(recordings().map((event) => event.attributes['seq'])).toEqual(['0', '1']);
+      expect(new Set(recordings().map((event) => event.attributes['recording_id'])).size).toBe(1);
+    } finally {
+      first.remove();
+      second.remove();
+    }
+  });
+
+  it('defers adaptive sampling and recording through prerender activation', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'prerendering');
+    let prerendering = true;
+    Object.defineProperty(document, 'prerendering', { configurable: true, get: () => prerendering });
+    const app = adaptive('prerender', persistent, 0);
+    try {
+      await flush();
+      expect(requests).toEqual([]);
+      prerendering = false;
+      document.dispatchEvent(new Event('prerenderingchange'));
+      await flush();
+      expect(recordings()).toEqual([]);
+      expect(app.keep()).toBe('saved');
+      await flush();
+      expect(recordings().map((event) => event.sessionId)).toEqual(['prerender', 'prerender']);
+    } finally {
+      app.remove();
+      if (descriptor) {
+        Object.defineProperty(document, 'prerendering', descriptor);
+      } else {
+        Reflect.deleteProperty(document, 'prerendering');
+      }
+    }
+  });
+
+  it.each([0, 1])('a metadata-only Replay consumer rechecks on a real metadata change at rate %d', async (rate) => {
+    const app = adaptive('mixed', persistent, rate, true);
+    try {
+      await flush();
+      const setSession = jest.spyOn(app.faro.api, 'setSession');
+      expect(app.keep()).toBe('saved');
+      await flush();
+      expect(recordings()).toEqual([]);
+      expect(setSession).not.toHaveBeenCalled();
+      app.faro.api.setView({ name: 'checkout' });
+      await flush();
+      expect(recordings()).toHaveLength(rate === 1 ? 2 : 0);
+    } finally {
+      app.remove();
+    }
+  });
+
+  it.each([false, true])('handles an older record during recording, repair=%s', async (repair) => {
+    const view = { outcome: 'kept', replay: 'kept', traceSampled: true, triggerable: false } as const;
+    const app = adaptive('conflict', persistent, 0, false, (observed) => {
+      if (observed.sampling === 'decision') {
+        return view;
+      }
+      return repair ? { retry: { sampling: 'decision', view } } : undefined;
+    });
+    const storage = persistent ? window.localStorage : window.sessionStorage;
+    const events = () => requests.flatMap(({ body }) => body.events ?? []);
+    const starts = () => events().filter((event) => event.name === 'faro.session_recording.started');
+    const sync = (value: string) => {
+      storage.setItem(STORAGE_KEY, value);
+      if (persistent) {
+        window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY, storageArea: storage }));
+      } else {
+        document.dispatchEvent(new Event('visibilitychange'));
+      }
+    };
+    try {
+      const earlier = storage.getItem(STORAGE_KEY)!;
+      expect(app.keep()).toBe('saved');
+      await flush();
+      const decision = storage.getItem(STORAGE_KEY)!;
+      const count = recordings().length;
+      expect(count).toBeGreaterThanOrEqual(2);
+      sync(earlier);
+      await flush();
+      app.faro.api.pushEvent('during-conflict');
+      document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 22 }));
+      await flush();
+      expect(events().some((event) => event.name === 'during-conflict')).toBe(repair);
+      if (repair) {
+        expect(recordings().length).toBeGreaterThan(count);
+        expect(JSON.parse(storage.getItem(STORAGE_KEY)!)).toMatchObject({ sampling: 'decision', isSampled: true });
+      } else {
+        expect(recordings()).toHaveLength(count);
+        expect(storage.getItem(STORAGE_KEY)).toBe(earlier);
+      }
+      sync(decision);
+      await flush();
+      expect(starts()).toHaveLength(repair ? 1 : 2);
+    } finally {
+      app.remove();
+    }
+  });
+
+  it('starts Replay when a decision is held in memory after a quota failure', async () => {
+    const app = adaptive('quota', persistent, 0);
+    const set = Storage.prototype.setItem;
+    const quota = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === STORAGE_KEY) {
+        throw new Error('quota');
+      }
+      set.call(this, key, value);
+    });
+    try {
+      expect(app.keep()).toBe('failed');
+      await flush();
+      expect(recordings().map((event) => event.sessionId)).toEqual(['quota', 'quota']);
+    } finally {
+      quota.mockRestore();
+      app.remove();
+    }
+  });
+
+  it.each([true, false])(
+    'applies same-session Replay eligibility before and during recording, keep=%s',
+    async (keep) => {
+      const session = new SessionInstrumentation();
+      replay = new ReplayInstrumentation({ recordAfter: 'DOMContentLoaded', samplingRate: keep ? 0 : 1 });
+      let store!: SamplingStorage;
+      let live = false;
+      const held: Array<() => void> = [];
+      setSamplingAdapter(session, (storage) => {
+        store = storage;
+        return {
+          resume: () => 'accept',
+          adopt: () => undefined,
+          start: () => ({
+            sampling: 'initial',
+            view: { outcome: 'pending', replay: 'pending', traceSampled: false, triggerable: true },
+          }),
+          intercept(item, next) {
+            if (live) {
+              next(item);
+            } else {
+              held.push(() => next(item));
+            }
+          },
+          finish: () => undefined,
+        };
+      });
+      const faro = initializeFaro(
+        makeCoreConfig(
+          mockConfig({
+            instrumentations: [session, replay],
+            sessionTracking: { enabled: true, persistent },
+            transports: [new FetchTransport({ url: 'https://collector.test/collect', requestTimeoutMs: 0 })],
+          })
+        )!
+      );
+      try {
+        const storage = persistent ? window.localStorage : window.sessionStorage;
+        const owner = JSON.parse(storage.getItem(STORAGE_KEY)!);
+        faro.api.pushEvent('lead-up');
+        await flush();
+        expect(requests).toEqual([]);
+        const update = jest.fn();
+        getInternalMetas(faro.metas).addSessionSamplingListener(update);
+        const view = {
+          outcome: keep ? 'kept' : 'dropped',
+          replay: keep ? 'kept' : 'dropped',
+          traceSampled: keep,
+          triggerable: false,
+        } as const;
+        live = keep;
+        if (keep) {
+          expect(
+            store.update(owner, { sampling: 'rum-only', view: { ...view, replay: 'dropped', triggerable: true } })
+          ).toBe('saved');
+          held.splice(0).forEach((send) => send());
+          await flush();
+          expect(recordings()).toHaveLength(0);
+        }
+        expect(store.update(owner, { sampling: 'verdict', view })).toBe('saved');
+        store.update(owner, { sampling: 'verdict', view });
+        await flush();
+        document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 22 }));
+        await flush();
+
+        expect(update).toHaveBeenCalledTimes(keep ? 2 : 1);
+        expect(faro.api.getSession()?.id).toBe(owner.sessionId);
+        const events = requests.flatMap(({ body }) => body.events ?? []);
+        expect(events.filter((event) => event.name === 'lead-up')).toHaveLength(keep ? 1 : 0);
+        expect(events.filter((event) => event.name === 'faro.session_recording.started')).toHaveLength(keep ? 1 : 0);
+        if (keep) {
+          expect(recordings().length).toBeGreaterThan(2);
+          expect(recordings().every((event) => event.sessionId === owner.sessionId)).toBe(true);
+        } else {
+          expect(requests).toEqual([]);
+        }
+      } finally {
+        faro.instrumentations.remove(...faro.instrumentations.instrumentations);
+      }
+    }
+  );
 
   it('starts a new recording before resuming an expired session', async () => {
     const faro = start(1000);

@@ -48,13 +48,19 @@ export function getItem(key: string, webStorageMechanism: StorageMechanism): str
  * @param webStorageMechanism: wether the item shall be received form local storage or session storage. Defaults to local storage.
  */
 export function setItem(key: string, value: string, webStorageMechanism: StorageMechanism): void {
+  trySetItem(key, value, webStorageMechanism);
+}
+
+export function trySetItem(key: string, value: string, webStorageMechanism: StorageMechanism): boolean {
   if (isWebStorageTypeAvailable(webStorageMechanism)) {
     try {
       window[webStorageMechanism].setItem(key, value);
+      return true;
     } catch (_error) {
-      // do nothing
+      return false;
     }
   }
+  return false;
 }
 
 /**
