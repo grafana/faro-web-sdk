@@ -67,6 +67,7 @@ export interface TracingRegistration {
   readonly provider?: TracerProvider;
   readonly isPaused?: () => boolean;
   readonly shouldSuppressTraceContext?: () => boolean;
+  readonly shouldSuppressCapture?: () => boolean;
   readonly shouldDropLateWork?: () => boolean;
   readonly allowAuxiliarySpan?: (parentSpan: Span) => void;
   readonly onSpanDropped?: (span: Span) => void;
@@ -489,6 +490,7 @@ export function registerTracingRegistration(input: {
   provider?: TracerProvider;
   isPaused?: () => boolean;
   shouldSuppressTraceContext?: () => boolean;
+  shouldSuppressCapture?: () => boolean;
   shouldDropLateWork?: () => boolean;
   allowAuxiliarySpan?: (parentSpan: Span) => void;
   onSpanDropped?: (span: Span) => void;
@@ -508,6 +510,7 @@ export function registerTracingRegistration(input: {
     provider: input.provider,
     isPaused: input.isPaused,
     shouldSuppressTraceContext: input.shouldSuppressTraceContext,
+    shouldSuppressCapture: input.shouldSuppressCapture,
     shouldDropLateWork: input.shouldDropLateWork,
     allowAuxiliarySpan: input.allowAuxiliarySpan,
     onSpanDropped: input.onSpanDropped,

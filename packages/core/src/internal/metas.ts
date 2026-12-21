@@ -37,6 +37,7 @@ export interface InternalMetas {
   intercept: (item: TransportItem, next: (item: TransportItem) => void) => void;
   addSessionCreatedListener: (listener: (event: SessionCreatedEvent) => void) => () => void;
   notifySessionCreated: (session: CreatedSession, reason: SessionCreatedReason) => void;
+  traceOwner?: { claim: (item: TransportItem) => boolean };
   /** Returns the normalized sampling state for the current session, if it has one. */
   getSessionSamplingState: (sessionId: string) => SessionSamplingState | undefined;
   getSessionSamplingView: (sessionId: string) => SessionSamplingView | undefined;

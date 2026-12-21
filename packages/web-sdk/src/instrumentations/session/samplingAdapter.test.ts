@@ -1,4 +1,5 @@
 import {
+  captureMetas,
   type Faro,
   initializeFaro,
   type MetaSession,
@@ -191,6 +192,84 @@ describe.each([false, true])('sampling adapter, persistent=%s', (persistent) => 
     });
     expect(observed).toHaveLength(1);
     expect(stored()).toEqual(original);
+  });
+
+  it('accepts a kept owner’s delayed trace and HTTP event once without observing them in the successor', () => {
+    const { faro, stored, updates, observed, transport } = setup(persistent);
+    const meta = captureMetas(faro.metas);
+    const owner = getInternalMetas(faro.metas).traceOwner!;
+    const trace = { type: TransportItemType.TRACE, meta, payload: { resourceSpans: [] } };
+    const event = { type: TransportItemType.EVENT, meta, payload: { name: 'faro.tracing.http', timestamp: 'now' } };
+    expect(updates.update(stored(), { sampling: 'kept', view: kept })).toBe('saved');
+    faro.api.setSession({ id: 'b' });
+    expect(updates.update(stored(), { sampling: 'dropped', view: dropped })).toBe('saved');
+    const successor = stored();
+    const previousCount = observed.length;
+    jest.advanceTimersByTime(STORAGE_UPDATE_DELAY);
+
+    expect(owner.claim({ ...event, payload: { name: 'checkout', timestamp: 'now' } })).toBe(false);
+    expect(owner.claim({ ...trace, meta: { session: { id: 'b' } } })).toBe(false);
+    expect(owner.claim(trace)).toBe(true);
+    expect(owner.claim(event)).toBe(true);
+    faro.transports.execute({ ...trace });
+    faro.transports.execute(trace);
+    faro.transports.execute(trace);
+    faro.transports.execute(event);
+    expect(transport.items.map((item) => item.type)).toEqual([TransportItemType.TRACE, TransportItemType.EVENT]);
+    expect(transport.items.every((item) => item.meta.session?.id === 'a')).toBe(true);
+    expect(observed).toHaveLength(previousCount);
+    expect(stored()).toEqual(successor);
+  });
+
+  it('does not forward a delayed keep while the successor is blocked or after teardown', () => {
+    const { faro, instrumentation, stored, storage, updates } = setup(persistent);
+    const owner = getInternalMetas(faro.metas).traceOwner!;
+    const item = { type: TransportItemType.TRACE, meta: captureMetas(faro.metas), payload: { resourceSpans: [] } };
+    expect(updates.update(stored(), { sampling: 'kept', view: kept })).toBe('saved');
+    faro.api.setSession({ id: 'b' });
+    storage.setItem(STORAGE_KEY, JSON.stringify({ ...stored(), sampling: 'declined' }));
+    jest.advanceTimersByTime(STORAGE_UPDATE_DELAY);
+    faro.api.pushEvent('reconcile');
+    expect(getInternalMetas(faro.metas).getSessionSamplingView('b')).toEqual(dropped);
+    expect(owner.claim(item)).toBe(false);
+    faro.instrumentations.remove(instrumentation);
+    expect(owner.claim(item)).toBe(false);
+  });
+
+  it('rejects a pending or dropped owner even after its session ID is reused', () => {
+    const { faro, stored, updates } = setup(persistent);
+    const internal = getInternalMetas(faro.metas);
+    const pendingOwner = internal.traceOwner!;
+    const item = { type: TransportItemType.TRACE, meta: captureMetas(faro.metas), payload: { resourceSpans: [] } };
+    faro.api.setSession({ id: 'b' });
+    const droppedOwner = internal.traceOwner!;
+    const other = { ...item, meta: captureMetas(faro.metas) };
+    updates.update(stored(), { sampling: 'dropped', view: dropped });
+    faro.api.setSession({ id: 'a' });
+    updates.update(stored(), { sampling: 'kept', view: kept });
+    expect(pendingOwner.claim(item)).toBe(false);
+    expect(droppedOwner.claim(other)).toBe(false);
+    expect(internal.traceOwner).not.toBe(pendingOwner);
+  });
+
+  it.each(['pause', 'expiry', 'teardown', 'conflict'])('rejects delayed kept spans after %s', (boundary) => {
+    const { faro, instrumentation, stored, storage, updates } = setup(persistent);
+    const owner = getInternalMetas(faro.metas).traceOwner!;
+    const item = { type: TransportItemType.TRACE, meta: captureMetas(faro.metas), payload: { resourceSpans: [] } };
+    updates.update(stored(), { sampling: 'kept', view: kept });
+    if (boundary === 'conflict') {
+      storage.setItem(STORAGE_KEY, JSON.stringify({ ...stored(), sampling: 'declined' }));
+    }
+    faro.api.setSession({ id: 'b' });
+    if (boundary === 'pause') {
+      faro.pause();
+    } else if (boundary === 'expiry') {
+      jest.advanceTimersByTime(30_000);
+    } else if (boundary === 'teardown') {
+      faro.instrumentations.remove(instrumentation);
+      faro.instrumentations.add(instrumentation);
+    }
+    expect(owner.claim(item)).toBe(false);
   });
 
   it('saves pending state on the first write and resumes with the original start time', () => {

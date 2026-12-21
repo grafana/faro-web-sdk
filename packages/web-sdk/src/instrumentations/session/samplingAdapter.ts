@@ -1,6 +1,13 @@
-import type { MetaSession, UserActionInternalInterface } from '@grafana/faro-core';
+import {
+  dateNow,
+  type MetaSession,
+  type TransportItem,
+  TransportItemType,
+  type UserActionInternalInterface,
+} from '@grafana/faro-core';
 import {
   getInternalMetas,
+  type InternalMetas,
   type SessionCreatedReason,
   type SessionMetaUpdate,
   type TransportInterceptor,
@@ -17,6 +24,18 @@ import {
   SamplingStore,
 } from './samplingStore';
 import type { FaroUserSession, SessionManager } from './sessionManager/types';
+
+// Match the normal tracing drain window. Only spans still in flight retain the
+// previous owner. There is no session history or timer to clean up.
+const TRACE_DRAIN_MS = 30_000;
+type SamplingOwner = Owner & NonNullable<InternalMetas['traceOwner']> & { keptAtReplacement?: number };
+
+function isTraceItem(item: TransportItem): boolean {
+  return (
+    item.type === TransportItemType.TRACE ||
+    (item.type === TransportItemType.EVENT && 'name' in item.payload && item.payload.name.startsWith('faro.tracing.'))
+  );
+}
 
 interface SamplingAdapter {
   resume: (session: FaroUserSession) => 'accept' | 'restart' | 'decline';
@@ -68,14 +87,51 @@ export function registerSamplingAdapter(
   );
   const store = new SamplingStore(internal, storage, (observed, proposed) => adapter.adopt(observed, proposed), block);
   const adapter: SamplingAdapter = create({ read: store.read, update: store.update });
-  let current: Owner | undefined;
+  let current: SamplingOwner | undefined;
   const isCurrent = (id: string, started?: number) =>
     current?.sessionId === id && (started === undefined || started === current.started);
   let blocked = false;
   let destroyed = false;
   let warnedInvalid = false;
+  const delayed = new WeakSet<TransportItem>();
+
+  function createOwner({ sessionId, started }: Owner): SamplingOwner {
+    const owner: SamplingOwner = {
+      sessionId,
+      started,
+      claim(item) {
+        if (destroyed || blocked || context.transports.isPaused() || item.meta.session?.id !== sessionId) {
+          return false;
+        }
+        if (owner === current) {
+          return true;
+        }
+        if (owner.keptAtReplacement === undefined || !isTraceItem(item)) {
+          return false;
+        }
+        const age = dateNow() - owner.keptAtReplacement;
+        if (age < 0 || age >= TRACE_DRAIN_MS) {
+          delete owner.keptAtReplacement;
+          context.logDebug('Discarding delayed traces after their session drain window expired');
+          return false;
+        }
+        delayed.add(item);
+        return true;
+      },
+    };
+    return owner;
+  }
+
   const removeInterceptor = internal.setInterceptor(
     (item, next) => {
+      // Only a span's original owner can approve this exact item. A stale
+      // session ID alone must never bypass the adapter, even after ID reuse.
+      if (delayed.delete(item)) {
+        if (!blocked && !destroyed && !context.transports.isPaused()) {
+          next(item);
+        }
+        return;
+      }
       const id = item.meta.session?.id;
       if (blocked || !id || !isCurrent(id)) {
         context.logDebug('Discarding telemetry without an active sampling owner');
@@ -109,7 +165,8 @@ export function registerSamplingAdapter(
 
   const removeCreated = internal.addSessionCreatedListener(({ session, reason }) => {
     const user = session as FaroUserSession;
-    current = { sessionId: user.sessionId, started: user.started };
+    current = createOwner(user);
+    internal.traceOwner = current;
     blocked = false;
     const snapshot = prepareSnapshot(adapter.start(user, reason));
     if (!snapshot) {
@@ -136,8 +193,8 @@ export function registerSamplingAdapter(
       const action = context.api.getActiveUserAction() as UserActionInternalInterface | undefined;
       action?.cancel();
     }
-    if (!blocked && reason === 'pagehide') {
-      // The other tab's storage event may not arrive before the document goes away.
+    if (!blocked) {
+      // The other tab's storage event may not arrive before pagehide or replacement.
       const observed = store.read(current);
       if (observed && !store.matches(observed)) {
         store.reconcile(observed);
@@ -149,6 +206,10 @@ export function registerSamplingAdapter(
       store.flush();
     }
     if (reason === 'replace') {
+      if (!blocked && internal.getSessionSamplingView(current.sessionId)?.outcome === 'kept') {
+        current.keptAtReplacement = dateNow();
+      }
+      internal.traceOwner = undefined;
       current = undefined;
       store.clear();
     }
@@ -186,6 +247,7 @@ export function registerSamplingAdapter(
     },
     destroy() {
       destroyed = true;
+      internal.traceOwner = undefined;
       window.removeEventListener('pagehide', pagehide, true);
       internal.removeSessionUpdateListener(beforeUpdate);
       removeCreated();
