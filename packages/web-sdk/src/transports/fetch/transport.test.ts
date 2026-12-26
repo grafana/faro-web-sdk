@@ -535,17 +535,31 @@ describe('reliable FetchTransport', () => {
       expect(fetchMock.mock.calls[1]![1].keepalive).toBe(true);
     });
 
-    it('applies the concurrency limit again after restoration from the back-forward cache', async () => {
+    it('counts in-flight pagehide requests against the concurrency limit after a back-forward cache restore', async () => {
       const { transport } = createTransport({ concurrency: 1 });
+      sends.push(transport.send([item]), transport.send([item]), transport.send([item]));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      window.dispatchEvent(new Event('pagehide'));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
       const pageShowEvent = new Event('pageshow');
       Object.defineProperty(pageShowEvent, 'persisted', { value: true });
-      window.dispatchEvent(new Event('pagehide'));
       window.dispatchEvent(pageShowEvent);
-
-      sends.push(transport.send([item]), transport.send([item]));
+      sends.push(transport.send([item]));
       await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
 
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      resolvers.shift()!(response(202));
+      resolvers.shift()!(response(202));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      resolvers.shift()!(response(202));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
     });
   });
 
