@@ -27,11 +27,10 @@
 
 ## [2.18.1](https://github.com/grafana/faro-web-sdk/compare/v2.18.0...v2.18.1) (2026-12-28)
 
-
 ### Bug Fixes
 
-* **security/medium/:** update dependency axios to v1.22.0 [security] ([#2436](https://github.com/grafana/faro-web-sdk/issues/2436)) ([1a32ec8](https://github.com/grafana/faro-web-sdk/commit/1a32ec823d70cf2ce220d8eef2aa4af641b1f86e))
-* **web-sdk:** avoid rage clicks on responsive disclosures ([#2424](https://github.com/grafana/faro-web-sdk/issues/2424)) ([e42d7ab](https://github.com/grafana/faro-web-sdk/commit/e42d7ab29279a2ee453e2e121e994265d1f61476))
+- **security/medium/:** update dependency axios to v1.22.0 [security] ([#2436](https://github.com/grafana/faro-web-sdk/issues/2436)) ([1a32ec8](https://github.com/grafana/faro-web-sdk/commit/1a32ec823d70cf2ce220d8eef2aa4af641b1f86e))
+- **web-sdk:** avoid rage clicks on responsive disclosures ([#2424](https://github.com/grafana/faro-web-sdk/issues/2424)) ([e42d7ab](https://github.com/grafana/faro-web-sdk/commit/e42d7ab29279a2ee453e2e121e994265d1f61476))
 
 ## [2.18.0](https://github.com/grafana/faro-web-sdk/compare/v2.17.0...v2.18.0) (2026-12-17)
 
