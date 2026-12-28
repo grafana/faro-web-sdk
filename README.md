@@ -52,6 +52,12 @@ the [README.md][faro-web-sdk-readme] for more information.
 [@grafana/faro-instrumentation-replay][faro-replay] records browser sessions with rrweb. Add it explicitly to
 the SDK's `instrumentations` array. See the [README.md][faro-replay-readme] for configuration and privacy defaults.
 
+### Sampling
+
+[@grafana/faro-sampling][faro-sampling] is the adaptive sampling rules engine: it parses a rules document, decides
+once per session and produces the sampling verdict. Platform neutral, no Faro dependency. See the
+[README.md][faro-sampling-readme] for more information.
+
 ### React Support
 
 [@grafana/faro-react][faro-react] is a package that enables easier integration in projects built with React. See the
@@ -70,6 +76,8 @@ the SDK's `instrumentations` array. See the [README.md][faro-replay-readme] for 
 [faro-react-readme]: ./packages/react/README.md
 [faro-replay]: ./packages/instrumentation-replay
 [faro-replay-readme]: ./packages/instrumentation-replay/README.md
+[faro-sampling]: ./packages/sampling
+[faro-sampling-readme]: ./packages/sampling/README.md
 [faro-supported-environments]: https://grafana.com/docs/grafana-cloud/monitor-applications/frontend-observability/introduction/supported-environments/
 [faro-web-sdk]: ./packages/web-sdk
 [faro-web-sdk-readme]: ./packages/web-sdk/README.md

@@ -3,6 +3,7 @@ export const PUBLIC_PACKAGES = [
   '@grafana/faro-web-sdk',
   '@grafana/faro-web-tracing',
   '@grafana/faro-react',
+  '@grafana/faro-sampling',
   '@grafana/faro-instrumentation-replay',
   '@grafana/faro-transport-otlp-http',
 ];
@@ -14,11 +15,7 @@ export const PUBLIC_PACKAGES = [
  *
  * @param {{ version: string, packages?: string[], fetchFn?: typeof fetch }} options
  */
-export async function preCheckAlphaVersion({
-  version,
-  packages = PUBLIC_PACKAGES,
-  fetchFn = globalThis.fetch,
-}) {
+export async function preCheckAlphaVersion({ version, packages = PUBLIC_PACKAGES, fetchFn = globalThis.fetch }) {
   console.log(`[pre-check] Checking npm registry for existing publications of version ${version}...`);
   const existing = [];
 
