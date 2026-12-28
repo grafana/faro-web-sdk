@@ -1144,6 +1144,74 @@ describe('ReplayInstrumentation', () => {
       }
     });
 
+    describe('asset inlining attributes', () => {
+      const inliningKeys = ['inline_stylesheet', 'inline_images', 'collect_fonts'];
+
+      it('should report the default asset inlining options on Meta events', () => {
+        instrumentation = initSampled();
+
+        emitCallback(metaEvent());
+
+        expect(replayAttributes()[0]).toMatchObject({
+          inline_stylesheet: 'false',
+          inline_images: 'false',
+          collect_fonts: 'false',
+        });
+      });
+
+      it('should reflect configured asset inlining options on Meta events', () => {
+        instrumentation = initSampled({ inlineImages: true, collectFonts: true });
+
+        emitCallback(metaEvent());
+
+        expect(replayAttributes()[0]).toMatchObject({
+          inline_stylesheet: 'false',
+          inline_images: 'true',
+          collect_fonts: 'true',
+        });
+      });
+
+      it('should not report asset inlining options on non-Meta events', () => {
+        instrumentation = initSampled({ inlineStylesheet: true });
+
+        emitCallback(metaEvent());
+        emitCallback(fullSnapshotEvent());
+        emitCallback(incrementalEvent());
+
+        const [, ...others] = replayAttributes();
+        expect(others).toHaveLength(2);
+        for (const attrs of others) {
+          for (const key of inliningKeys) {
+            expect(attrs).not.toHaveProperty(key);
+          }
+        }
+      });
+
+      it('should report asset inlining options on the Meta emitted after resuming from inactivity', () => {
+        jest.useFakeTimers();
+        try {
+          instrumentation = initSampled({ inactivityThresholdMs: 5_000, inlineStylesheet: true });
+
+          emitCallback(metaEvent());
+          jest.advanceTimersByTime(5_000);
+          document.dispatchEvent(new Event('pointerdown'));
+          expect(instrumentation['isPaused']).toBe(false);
+          emitCallback(metaEvent());
+
+          const attrs = replayAttributes();
+          expect(attrs).toHaveLength(2);
+          expect(attrs[1]).toMatchObject({
+            gen: '1',
+            inline_stylesheet: 'true',
+            inline_images: 'false',
+            collect_fonts: 'false',
+          });
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+    });
+
     it('should stamp lifecycle events with recording_id and no gen or seq', () => {
       jest.useFakeTimers();
       try {

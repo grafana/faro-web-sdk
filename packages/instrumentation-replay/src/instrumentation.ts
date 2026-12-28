@@ -161,6 +161,11 @@ export class ReplayInstrumentation extends BaseInstrumentation {
       ...options,
     };
 
+    // Explicit undefined overrides Faro's defaults and lets rrweb apply its own.
+    this.options.inlineStylesheet =
+      this.options.inlineStylesheet === undefined || Boolean(this.options.inlineStylesheet);
+    this.options.inlineImages = Boolean(this.options.inlineImages);
+    this.options.collectFonts = Boolean(this.options.collectFonts);
     this.options.maskInputFn ??= defaultMaskInputFn;
   }
 
@@ -844,7 +849,8 @@ export class ReplayInstrumentation extends BaseInstrumentation {
           return;
         }
 
-        if (processedEvent.type === EventType.Meta) {
+        const isMeta = processedEvent.type === EventType.Meta;
+        if (isMeta) {
           state.gen++;
         }
         // Reserve after acceptance but before serialization: a failed event leaves
@@ -862,6 +868,11 @@ export class ReplayInstrumentation extends BaseInstrumentation {
           recording_id: state.recordingId,
           gen: String(gen),
           seq: String(seq),
+          ...(isMeta && {
+            inline_stylesheet: String(this.options.inlineStylesheet),
+            inline_images: String(this.options.inlineImages),
+            collect_fonts: String(this.options.collectFonts),
+          }),
         });
       });
     } catch (err) {
