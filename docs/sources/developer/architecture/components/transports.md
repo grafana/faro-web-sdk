@@ -37,6 +37,14 @@ The default `promiseBuffer.add()` shares admission and concurrency with delivery
 directly through that API run once; transport requests use the retry policy. Custom buffer replacements
 and decorators retain their own outer scheduling so waiting for delivery cannot deadlock their worker.
 
+One OpenTelemetry export can span several views or sessions. Faro sends each group with its original
+metadata. If the default Fetch queue fills during a split export, up to 60 groups per transport can
+wait for a slot for up to 10 seconds. This covers one default export of 30 spans and their HTTP events
+even with batching disabled. Waiting groups do not occupy delivery slots or start network requests.
+Faro reports a delivery failure if the wait expires, the waiting limit is reached, the caller aborts,
+or delivery is paused when capacity returns. Ordinary batches and custom buffers keep their existing
+admission behavior.
+
 ## Transports SDK
 
 The transports SDK is the internal handler for the transports component. It is responsible for keeping track of the

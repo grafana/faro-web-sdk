@@ -19,6 +19,12 @@ export type SessionMetaUpdate =
   | { type: 'replace'; session?: MetaSession; overrides?: MetaOverrides }
   | { type: 'overrides'; overrides: MetaOverrides };
 
+export interface TraceCapture {
+  meta: TransportItem['meta'];
+  owner?: InternalMetas['traceOwner'];
+  split: boolean;
+}
+
 /** SDK coordination only; deliberately separate from the public Metas object. */
 export interface InternalMetas {
   /** Installs the sole interceptor and returns a cleanup function for that interceptor. */
@@ -26,6 +32,7 @@ export interface InternalMetas {
   intercept: (item: TransportItem, next: (item: TransportItem) => void) => void;
   addSessionCreatedListener: (listener: (event: SessionCreatedEvent) => void) => () => void;
   notifySessionCreated: (session: CreatedSession, reason: SessionCreatedReason) => void;
+  traceOwner?: { claim: (item: TransportItem) => boolean };
   /** Returns the normalized sampling state for the current session, if it has one. */
   getSessionSamplingState: (sessionId: string) => SessionSamplingState | undefined;
   addSessionUpdateListener: (listener: (update: SessionMetaUpdate) => void) => void;
@@ -35,6 +42,10 @@ export interface InternalMetas {
   shouldCapture: () => boolean;
   addCaptureFilter: (filter: () => boolean) => void;
   removeCaptureFilter: (filter: () => boolean) => void;
+  /** Span-start metadata keyed by the trace payload or derived event's span context. */
+  traceMetas?: WeakMap<object, TraceCapture>;
+  /** Identifies the extra batches produced when an export spans multiple metadata snapshots. */
+  splitTraceItems?: WeakSet<TransportItem>;
 }
 
 const instances = new WeakMap<Metas, InternalMetas>();
@@ -114,6 +125,8 @@ export function getInternalMetas(metas: Metas): InternalMetas {
       removeCaptureFilter: (filter) => {
         captureFilters = captureFilters.filter((current) => current !== filter);
       },
+      traceMetas: new WeakMap(),
+      splitTraceItems: new WeakSet(),
     };
     instances.set(metas, internal);
     if (Object.isExtensible(metas)) {

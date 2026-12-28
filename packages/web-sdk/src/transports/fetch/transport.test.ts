@@ -1,5 +1,6 @@
 import { getTransportBody, initializeFaro, LogLevel, TransportItemType } from '@grafana/faro-core';
 import type { LogEvent, TransportItem } from '@grafana/faro-core';
+import { getInternalMetas } from '@grafana/faro-core/internal';
 import { mockConfig, mockInternalLogger } from '@grafana/faro-core/src/testUtils';
 
 import {
@@ -311,6 +312,65 @@ describe('reliable FetchTransport', () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
     expect((fetchMock.mock.calls[3]![1].headers as Record<string, string>)['Idempotency-Key']).toBe(firstKey);
     await Promise.all([first, second]);
+  });
+
+  it.each(['abort', 'pause', 'timeout'])('discards waiting split exports on %s and frees their slots', async (stop) => {
+    const controller = new AbortController();
+    const { transport, internalLogger } = createTransport({
+      bufferSize: 1,
+      requestOptions: { signal: controller.signal },
+    });
+    let unblock!: () => void;
+    const stalled = transport.promiseBuffer.add(
+      () =>
+        new Promise<void>((resolve) => {
+          unblock = resolve;
+        })
+    );
+    const splitItem = { ...item };
+    getInternalMetas(transport.metas).splitTraceItems!.add(splitItem);
+    const sending = transport.send([splitItem]);
+    if (stop === 'abort') {
+      controller.abort();
+    } else if (stop === 'pause') {
+      transport.config.paused = true;
+      unblock();
+    } else {
+      await jest.advanceTimersByTimeAsync(10000);
+    }
+    await sending;
+    expect(internalLogger.error).toHaveBeenCalledWith(
+      expect.any(String),
+      'Permanent delivery failure',
+      expect.objectContaining({ attempts: 0, elapsedTimeMs: stop === 'timeout' ? 10000 : 0 })
+    );
+    unblock();
+    await stalled;
+    transport.config.paused = false;
+    await transport.promiseBuffer.add(async () => undefined);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('bounds extra split export work and never admits an ordinary batch past capacity', async () => {
+    const { transport, internalLogger } = createTransport({ bufferSize: 1 });
+    let unblock!: () => void;
+    const stalled = transport.promiseBuffer.add(
+      () =>
+        new Promise<void>((resolve) => {
+          unblock = resolve;
+        })
+    );
+    const splitItem = { ...item };
+    getInternalMetas(transport.metas).splitTraceItems!.add(splitItem);
+    const waiting = Array.from({ length: 60 }, () => transport.send([splitItem]));
+    await transport.send([splitItem]);
+    await transport.send([item]);
+    expect(internalLogger.error).toHaveBeenCalledTimes(2);
+    expect(fetchMock).not.toHaveBeenCalled();
+    unblock();
+    await Promise.all([stalled, ...waiting]);
+    expect(fetchMock).toHaveBeenCalledTimes(60);
+    expect(internalLogger.error).toHaveBeenCalledTimes(2);
   });
 
   it('keeps admission reserved while a batch waits for redelivery', async () => {

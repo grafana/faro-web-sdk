@@ -2,6 +2,8 @@ import { context, propagation, trace } from '@opentelemetry/api';
 import type { FetchInstrumentation as FetchInstrumentationType } from '@opentelemetry/instrumentation-fetch';
 import type { WebTracerProvider } from '@opentelemetry/sdk-trace-web';
 
+import { initializeFaro, TransportItemType } from '@grafana/faro-core';
+import { mockConfig, MockTransport } from '@grafana/faro-core/src/testUtils';
 import type { API, Config, InternalLogger, Metas, Transports } from '@grafana/faro-web-sdk';
 
 import type { TracingInstrumentation as TracingInstrumentationType } from './instrumentation';
@@ -129,6 +131,49 @@ describe('routing network integration', () => {
       value: originalFetch,
     });
     jest.useRealTimers();
+  });
+
+  it('keeps routed Fetch traces and events with the selected app and original session across rotation', async () => {
+    jest.useFakeTimers();
+    const url = 'https://api.example.test/b/orders';
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      writable: true,
+      value: jest.fn(() => Promise.resolve({ status: 200, url } as Response)),
+    });
+    const first = api();
+    const firstTracing = setupApp('app-a', '/a', first);
+    const transport = new MockTransport();
+    const second = initializeFaro(mockConfig({ transports: [transport] }));
+    const secondTracing = setupApp('app-b', '/b', second.api, [], 0, url);
+    Object.assign(secondTracing, { metas: second.metas });
+    const previousUrl = window.location.href;
+    const previousState = window.history.state;
+    window.history.replaceState({}, '', '/a');
+    try {
+      firstTracing.initialize();
+      secondTracing.initialize();
+      second.api.setSession({ id: 'original', attributes: { isSampled: 'true' } });
+      const request = fetch(url);
+      second.api.setSession({ id: 'later', attributes: { isSampled: 'false' } });
+      await request;
+      await jest.advanceTimersByTimeAsync(300);
+      await Promise.all(
+        getTracingRegistry()!.registrations.map((entry) => (entry.provider as WebTracerProvider).forceFlush())
+      );
+      expect(first.pushTraces).not.toHaveBeenCalled();
+      expect(first.pushEvent).not.toHaveBeenCalled();
+      expect(transport.items.map((item) => [item.type, item.meta.session?.id])).toEqual([
+        [TransportItemType.TRACE, 'original'],
+        [TransportItemType.EVENT, 'original'],
+      ]);
+    } finally {
+      window.history.replaceState(previousState, '', previousUrl);
+      firstTracing.destroy();
+      secondTracing.destroy();
+      second.pause();
+      jest.runOnlyPendingTimers();
+    }
   });
 
   it('opens a reused routed XHR only once and clears upstream state when the next URL is suppressed', () => {
