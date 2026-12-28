@@ -71,7 +71,8 @@ export class VolatileSessionsManager {
   });
 
   private init(): void {
-    document.addEventListener('visibilitychange', () => {
+    // Workers have no document visibility lifecycle.
+    globalThis.document?.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         this.updateSession({ refreshActivity: false });
         const sessionId = this.context.api?.getSession()?.id;

@@ -137,6 +137,14 @@ function createRoutingPropagationUrlView(
   return urls;
 }
 
+// Workers have no document, so relative URLs resolve against the worker script location.
+function getBaseUrl(): string | undefined {
+  return (
+    (typeof document !== 'undefined' && document.baseURI) ||
+    (typeof location !== 'undefined' ? location.href : undefined)
+  );
+}
+
 function normalizeIgnoreUrls(urls: Array<string | RegExp>): Array<string | RegExp> {
   return urls.flatMap<string | RegExp>((url) => {
     if (typeof url !== 'string') {
@@ -144,7 +152,7 @@ function normalizeIgnoreUrls(urls: Array<string | RegExp>): Array<string | RegEx
     }
 
     try {
-      const normalizedUrl = new URL(url, typeof document === 'undefined' ? undefined : document.baseURI).href;
+      const normalizedUrl = new URL(url, getBaseUrl()).href;
       return normalizedUrl === url ? [url] : [url, normalizedUrl];
     } catch {
       return [url];
@@ -159,10 +167,7 @@ function normalizeCaptureRequestUrl(input: unknown): string | undefined {
   }
 
   try {
-    const baseUrl =
-      (typeof document !== 'undefined' && document.baseURI) ||
-      (typeof location !== 'undefined' ? location.href : undefined);
-    return new URL(String(candidate), baseUrl).href;
+    return new URL(String(candidate), getBaseUrl()).href;
   } catch {
     return undefined;
   }
@@ -881,6 +886,7 @@ export class TracingInstrumentation extends BaseInstrumentation {
           // Drop speculative spans before OpenTelemetry can queue them for export after activation.
           if (
             this.config.sessionTracking?.enabled &&
+            typeof document !== 'undefined' &&
             (document as Document & { prerendering?: boolean }).prerendering
           ) {
             return { decision: SamplingDecision.NOT_RECORD };
