@@ -13,6 +13,7 @@ import { getSessionManagerByConfig } from '../../instrumentations/session/sessio
 import { getUserSessionUpdater } from '../../instrumentations/session/sessionManager/sessionManagerUtils';
 import { parseHttpDate } from '../../utils/httpDate';
 
+import { adaptiveDelivery } from './adaptiveDelivery';
 import { ReliableDeliveryQueue } from './deliveryQueue';
 import type { AttemptOutcome, DeliveryFailure, DeliveryReservation } from './deliveryQueue';
 import type { FetchTransportOptions } from './types';
@@ -27,6 +28,9 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
 const RETRYABLE_STATUS_CODES = new Set([408, 425, 429, 500, 502, 503, 504]);
 const WAIT_INTERVAL_STATUS_CODES = new Set([429, 503]);
 const BEACON_BODY_SIZE_LIMIT = 60000;
+const ADAPTIVE_BODY_SIZE_LIMIT = 10 * 1024 * 1024;
+// Cap the whole split tree, including when a proxy rejects every request.
+const MAX_ADAPTIVE_413_SPLITS = 8;
 const MAX_KEEPALIVE_REQUESTS = 9;
 const ACCEPTED = 202;
 
@@ -39,8 +43,12 @@ interface KeepaliveReservation {
 }
 class RequestTimeoutError extends Error {}
 
-function getBodyByteSize(body: string): number {
-  return typeof TextEncoder === 'undefined' ? body.length : new TextEncoder().encode(body).byteLength;
+function getBodyByteSize(body: string, adaptive: boolean): number {
+  if (typeof TextEncoder === 'undefined') {
+    // Preserve the legacy fallback while enforcing the adaptive byte ceiling.
+    return adaptive ? new Blob([body]).size : body.length;
+  }
+  return new TextEncoder().encode(body).byteLength;
 }
 
 export class FetchTransport extends BaseTransport {
@@ -75,9 +83,14 @@ export class FetchTransport extends BaseTransport {
       this.logWarn('AbortController is unavailable. Requests will be sent without the configured timeout.');
     }
 
+    const bufferSize = options.bufferSize ?? DEFAULT_BUFFER_SIZE;
+    const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
+    const supportsAdaptiveDelivery = [bufferSize, concurrency].every(
+      (limit) => Number.isSafeInteger(limit) && limit > 0
+    );
     this.deliveryQueue = new ReliableDeliveryQueue({
-      bufferSize: options.bufferSize ?? DEFAULT_BUFFER_SIZE,
-      concurrency: options.concurrency ?? DEFAULT_CONCURRENCY,
+      bufferSize,
+      concurrency,
       retry: {
         maxAttempts: options.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
         initialBackoffMs:
@@ -93,8 +106,8 @@ export class FetchTransport extends BaseTransport {
     });
 
     this.customPromiseBuffer = createPromiseBuffer({
-      size: options.bufferSize ?? DEFAULT_BUFFER_SIZE,
-      concurrency: options.concurrency ?? DEFAULT_CONCURRENCY,
+      size: bufferSize,
+      concurrency,
     });
     this.defaultPromiseBuffer = {
       add: (producer) => {
@@ -117,6 +130,51 @@ export class FetchTransport extends BaseTransport {
     };
     this.defaultBufferAdd = this.defaultPromiseBuffer.add;
     this.promiseBuffer = this.defaultPromiseBuffer;
+
+    // A single consumer per destination drains the adapter's bounded FIFO. The caller
+    // appends live groups behind held groups and retains ownership until admission.
+    // FIFO applies to handoff only. Async preparation and network completion may reorder requests.
+    const waitForAdaptiveCapacity = this.deliveryQueue.createCapacityWaiter(1, DEFAULT_REQUEST_TIMEOUT_MS);
+    let draining = false;
+    adaptiveDelivery.set(this, async (groups, paused, signal) => {
+      if (draining) {
+        return 'busy';
+      }
+      draining = true;
+      let reservation: DeliveryReservation | undefined;
+      try {
+        while (groups.length) {
+          if (paused()) {
+            return 'paused';
+          }
+          if (
+            this.promiseBuffer !== this.defaultPromiseBuffer ||
+            this.promiseBuffer.add !== this.defaultBufferAdd ||
+            !supportsAdaptiveDelivery
+          ) {
+            return 'unsupported';
+          }
+          if (signal.aborted) {
+            return 'cancelled';
+          }
+          reservation ??= this.deliveryQueue.reserve();
+          if (!reservation) {
+            reservation = await waitForAdaptiveCapacity(signal);
+            if (!reservation) {
+              return signal.aborted ? 'cancelled' : 'timeout';
+            }
+            // Recheck the caller's FIFO, pause, cancellation and buffer after waiting.
+            continue;
+          }
+          void this.deliverAdaptive(groups.shift()!, reservation, signal);
+          reservation = undefined;
+        }
+        return 'drained';
+      } finally {
+        reservation?.release();
+        draining = false;
+      }
+    });
 
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', () => this.deliveryQueue.flush());
@@ -161,8 +219,7 @@ export class FetchTransport extends BaseTransport {
     }
   }
 
-  private async deliver(items: TransportItem[]): Promise<void> {
-    const reservation = this.deliveryQueue.reserve();
+  private async deliver(items: TransportItem[], reservation = this.deliveryQueue.reserve()): Promise<void> {
     if (!reservation) {
       this.logError('Permanent delivery failure', {
         error: 'Reliable delivery queue is full',
@@ -173,11 +230,74 @@ export class FetchTransport extends BaseTransport {
     }
 
     try {
-      const prepared = await this.prepareRequest(items);
+      await this.sendGroup(items, reservation);
+    } finally {
+      reservation.release();
+    }
+  }
+
+  private async deliverAdaptive(
+    items: TransportItem[],
+    reservation: DeliveryReservation,
+    signal: AbortSignal
+  ): Promise<void> {
+    // Reuse the slot for the entire tree so a one-slot queue cannot deadlock.
+    // Send the left half first. Only collector rejections consume split budget.
+    const pending = [items];
+    let splits = 0;
+    try {
+      while (pending.length) {
+        if (signal.aborted) {
+          this.logError('Adaptive delivery cancelled before split requests could be sent', {
+            unsent: pending.reduce((total, group) => total + group.length, 0),
+          });
+          return;
+        }
+        const group = pending.pop()!;
+        const result = await this.sendGroup(group, reservation, {
+          canSplitRejected: group.length > 1 && splits < MAX_ADAPTIVE_413_SPLITS,
+        });
+        if (result === 'done') {
+          continue;
+        }
+        if (result === 'rejected') {
+          splits++;
+        }
+        const middle = Math.floor(group.length / 2);
+        pending.push(group.slice(middle), group.slice(0, middle));
+      }
+    } finally {
+      reservation.release();
+    }
+  }
+
+  private async sendGroup(
+    items: TransportItem[],
+    reservation: DeliveryReservation,
+    adaptive?: { canSplitRejected: boolean }
+  ): Promise<'done' | 'oversized' | 'rejected'> {
+    try {
+      const body = getTransportBody(items);
+      // Capture before serialization. A payload's toJSON may change the live session.
+      const sessionId = body.meta.session?.id;
+      const json = JSON.stringify(body);
+      const bytes = getBodyByteSize(json, adaptive !== undefined);
+      if (adaptive && bytes > ADAPTIVE_BODY_SIZE_LIMIT) {
+        if (items.length > 1) {
+          return 'oversized';
+        }
+        this.logError('Adaptive item exceeds request byte limit', { bytes });
+        return 'done';
+      }
+
+      const prepared = await this.prepareRequest(json, bytes, sessionId);
       const outcome = await reservation.deliver((attemptsRemaining, unloading) =>
         this.performAttempt(prepared, attemptsRemaining, unloading)
       );
       if (outcome.kind === 'terminal') {
+        if (adaptive?.canSplitRejected && outcome.failure?.status === 413) {
+          return 'rejected';
+        }
         this.logError(
           outcome.reason === 'retries-exhausted' ? 'Delivery retries exhausted' : 'Permanent delivery failure',
           {
@@ -190,9 +310,8 @@ export class FetchTransport extends BaseTransport {
       }
     } catch (error) {
       this.logError('Permanent delivery failure', { error, attempts: 0, elapsedTimeMs: 0 });
-    } finally {
-      reservation.release();
     }
+    return 'done';
   }
 
   override getIgnoreUrls(): Patterns {
@@ -204,14 +323,12 @@ export class FetchTransport extends BaseTransport {
   }
 
   private async prepareRequest(
-    items: TransportItem[]
+    jsonBody: string,
+    bodySize: number,
+    sessionId: string | undefined
   ): Promise<{ requestInit: RequestInit; bodySize: number; sessionId: string | undefined }> {
     // Async headers and compression can outlive a session. Bind both the header
     // and its response handling to the payload, not the current session.
-    const transportBody = getTransportBody(items);
-    const sessionId = transportBody.meta.session?.id;
-    const jsonBody = JSON.stringify(transportBody);
-
     const { headers = {}, ...requestOptions } = this.options.requestOptions ?? {};
     const { keepalive: _keepalive, signal: _signal, ...requestOptionsWithoutManagedFields } = requestOptions;
     const resolvedHeaders: Record<string, string> = {};
@@ -221,7 +338,6 @@ export class FetchTransport extends BaseTransport {
     }
 
     let body: string | Blob = jsonBody;
-    let bodySize = getBodyByteSize(jsonBody);
     const compressionHeaders: Record<string, string> = {};
     if (this.compressionEnabled) {
       body = await this.compress(jsonBody);

@@ -92,6 +92,11 @@ export function initializeTransports(
     return filteredItems;
   };
 
+  // An approved, possibly restored item has already crossed the interceptor.
+  // Run the same hook chain exactly once without entering the live batch timer.
+  getInternalMetas(metas).prepareForRelease = (item) =>
+    beforeSendHooks.length ? applyBeforeSendHooks([item])[0] : sanitizeItems([item], config)[0];
+
   const batchedSend = (items: TransportItem[]) => {
     const filteredItems = applyBeforeSendHooks(items);
 
