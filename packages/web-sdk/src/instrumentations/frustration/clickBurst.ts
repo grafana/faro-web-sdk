@@ -14,6 +14,8 @@ export const defaultFrustrationThresholds: FrustrationThresholds = {
 
 export type TrackedClick = {
   target: Element;
+  elementPath: string;
+  userActionName?: string;
   clientX: number;
   clientY: number;
   // Monotonic, for comparing clicks with each other
@@ -22,6 +24,9 @@ export type TrackedClick = {
   timestamp: number;
   gotResponse: boolean;
   threwError: boolean;
+  expandedControlId?: number;
+  expandedChanged?: boolean;
+  expandedInitial?: boolean;
   changedSelection: boolean;
   // The user scrolled since the previous click of the burst, or right after this click
   scrolled: boolean;
@@ -117,7 +122,7 @@ export function detectFrustrationSignals(
 }
 
 export function isRageBurst(burst: TrackedClick[], thresholds: FrustrationThresholds): boolean {
-  if (burst.some((click) => click.changedSelection || click.scrolled)) {
+  if (burst.some((click) => click.changedSelection || click.scrolled) || isResponsiveDisclosureBurst(burst)) {
     return false;
   }
 
@@ -125,6 +130,20 @@ export function isRageBurst(burst: TrackedClick[], thresholds: FrustrationThresh
     const windowStart = burst[index - (thresholds.rageClickThreshold - 1)];
     return windowStart !== undefined && click.time - windowStart.time <= thresholds.burstMaxGapMs;
   });
+}
+
+function isResponsiveDisclosureBurst(burst: TrackedClick[]): boolean {
+  const controlId = burst[0]?.expandedControlId;
+  return (
+    controlId !== undefined &&
+    burst.every(
+      (click, index) =>
+        click.expandedControlId === controlId &&
+        click.expandedChanged &&
+        !click.threwError &&
+        (index === 0 || click.expandedInitial !== burst[index - 1]?.expandedInitial)
+    )
+  );
 }
 
 export function isUnresponsive(click: TrackedClick): boolean {

@@ -4,6 +4,7 @@ import type { Subscription } from '@grafana/faro-core';
 import { monitorDomMutations } from '../_internal/monitors/domMutationMonitor';
 import { monitorHttpRequests } from '../_internal/monitors/httpRequestMonitor';
 import { monitorPerformanceEntries } from '../_internal/monitors/performanceEntriesMonitor';
+import { monitorUrlChanges } from '../_internal/monitors/urlChangeMonitor';
 import { userActionDataAttribute } from '../userActions/const';
 import { isRequestEndMessage, normalizeDataAttributeName } from '../userActions/util';
 
@@ -16,6 +17,10 @@ import {
 import type { FrustrationSignal, FrustrationThresholds, TrackedClick } from './clickBurst';
 
 const listenerOptions: AddEventListenerOptions = { capture: true, passive: true };
+const MAX_ELEMENT_PATH_DEPTH = 8;
+const MAX_ELEMENT_PATH_LENGTH = 120;
+const MAX_ELEMENT_PATH_SIBLINGS = 100;
+const TRUNCATED_PATH_PREFIX = '... > ';
 
 /**
  * Reports rage clicks, dead clicks and error clicks as events. Ordinary clicks are not reported.
@@ -33,6 +38,9 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
   private clicksAwaitingResponse: TrackedClick[] = [];
   private burst: TrackedClick[] = [];
   private burstTid?: number;
+  private expandedControlIds = new WeakMap<Element, number>();
+  private nextExpandedControlId = 0;
+  private stopExpandedObservation?: () => void;
   private readonly flushTids = new Set<number>();
 
   private readonly onPointerDown = (): void => {
@@ -45,11 +53,14 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
       return;
     }
 
+    this.stopExpandedObservation?.();
     const now = monoNow();
     // Handlers that react on pointerdown, like many dropdowns, change the page before the click event fires
     const start = this.pointerDown?.time ?? now;
     const click: TrackedClick = {
       target,
+      elementPath: getElementPath(target),
+      ...this.getUserActionName(target),
       clientX: event.clientX,
       clientY: event.clientY,
       time: now,
@@ -60,6 +71,7 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
       scrolled: false,
     };
     this.pointerDown = undefined;
+    this.observeExpandedChange(event, target, click);
 
     const previous = this.burst[this.burst.length - 1];
     if (previous && !belongsToBurst(previous, click, this.thresholds)) {
@@ -112,7 +124,7 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
     );
 
     this.responseSub = new Observable()
-      .merge(monitorDomMutations(), monitorHttpRequests(), monitorPerformanceEntries())
+      .merge(monitorDomMutations(), monitorHttpRequests(), monitorPerformanceEntries(), monitorUrlChanges())
       .filter((msg) => !isRequestEndMessage(msg))
       .subscribe(this.onPageResponse);
 
@@ -126,6 +138,7 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
 
   destroy(): void {
     this.responseSub?.unsubscribe();
+    this.stopExpandedObservation?.();
 
     window.removeEventListener('pointerdown', this.onPointerDown, listenerOptions);
     window.removeEventListener('click', this.onClick, listenerOptions);
@@ -140,6 +153,62 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
     this.burst = [];
     this.clicksAwaitingResponse = [];
     this.pointerDown = undefined;
+  }
+
+  // Observe only the nearest disclosure control, and only until the next click or response deadline.
+  // Changes before click capture, multiple transitions, and changes after the deadline are ambiguous.
+  private observeExpandedChange(event: Event, target: Element, click: TrackedClick): void {
+    const control =
+      event
+        .composedPath?.()
+        .find((node): node is Element => node instanceof Element && node.hasAttribute('aria-expanded')) ??
+      target.closest('[aria-expanded]');
+    const initial = control?.getAttribute('aria-expanded');
+    if (!control || (initial !== 'true' && initial !== 'false')) {
+      return;
+    }
+
+    let id = this.expandedControlIds.get(control);
+    if (id === undefined) {
+      id = this.nextExpandedControlId++;
+      this.expandedControlIds.set(control, id);
+    }
+    click.expandedControlId = id;
+    click.expandedInitial = initial === 'true';
+    let changes = 0;
+    let valid = true;
+    const process = (records: MutationRecord[]) => {
+      if (records.length === 0) {
+        return;
+      }
+      if (monoNow() - click.time > this.thresholds.responseWindowMs) {
+        valid = false;
+      }
+      const values = [...records.map((record) => record.oldValue), control.getAttribute('aria-expanded')];
+      for (let i = 0; i < records.length; i++) {
+        const before = values[i];
+        const after = values[i + 1];
+        if ((before !== 'true' && before !== 'false') || (after !== 'true' && after !== 'false')) {
+          valid = false;
+        } else if (before !== after) {
+          changes++;
+        }
+      }
+      click.expandedChanged = valid && changes === 1 && values[values.length - 1] !== initial;
+    };
+    const observer = new MutationObserver(process);
+    observer.observe(control, { attributes: true, attributeFilter: ['aria-expanded'], attributeOldValue: true });
+    const stop = () => {
+      process(observer.takeRecords());
+      if (click.expandedChanged) {
+        click.gotResponse = true;
+      }
+      observer.disconnect();
+      window.clearTimeout(tid);
+      this.stopExpandedObservation = undefined;
+    };
+    const tid = window.setTimeout(stop, this.thresholds.responseWindowMs);
+    this.stopExpandedObservation = stop;
   }
 
   private markResponse(mark: (click: TrackedClick) => void): void {
@@ -188,7 +257,8 @@ export class FrustrationInstrumentation extends BaseInstrumentation {
       `faro.frustration.${type}`,
       {
         target: click.target.tagName.toLowerCase(),
-        ...this.getUserActionName(click.target),
+        elementPath: click.elementPath,
+        ...(click.userActionName ? { userActionName: click.userActionName } : {}),
         clickCount: String(clickCount),
         clientX: String(click.clientX),
         clientY: String(click.clientY),
@@ -210,4 +280,77 @@ function resolveClickTarget(event: Event): Element | undefined {
 
 function getSelectionText(): string {
   return window.getSelection?.()?.toString() ?? '';
+}
+
+// Describe the click location without collecting text, IDs, classes, or attribute values.
+// Capture this on click because the DOM may change before the signal is reported.
+function getElementPath(target: Element): string {
+  const parts: string[] = [];
+  let element: Element | null = target;
+  let depth = 0;
+  let crossedShadowRoot = false;
+
+  while (element && depth < MAX_ELEMENT_PATH_DEPTH) {
+    if (crossedShadowRoot) {
+      parts.push('::shadow');
+    }
+
+    const root: Node = element.getRootNode();
+    const shadowRoot: ShadowRoot | null = typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot ? root : null;
+    const parent: Element | ShadowRoot | null = element.parentElement ?? shadowRoot;
+    const tagName = element.tagName;
+    const position = getSiblingPosition(element, parent);
+    parts.push(`${tagName.toLowerCase()}${position}`);
+    depth++;
+
+    crossedShadowRoot = shadowRoot !== null && parent === shadowRoot;
+    if (shadowRoot && crossedShadowRoot) {
+      element = shadowRoot.host;
+    } else {
+      element = element.parentElement;
+    }
+  }
+
+  let truncated = element !== null;
+  const path = () => [...parts].reverse().join(' > ');
+
+  while (parts.length > 1 && (truncated ? TRUNCATED_PATH_PREFIX.length : 0) + path().length > MAX_ELEMENT_PATH_LENGTH) {
+    parts.pop();
+    if (parts[parts.length - 1] === '::shadow') {
+      parts.pop();
+    }
+    truncated = true;
+  }
+
+  if (path().length + (truncated ? TRUNCATED_PATH_PREFIX.length : 0) > MAX_ELEMENT_PATH_LENGTH) {
+    parts[0] = `${parts[0]!.slice(0, MAX_ELEMENT_PATH_LENGTH - TRUNCATED_PATH_PREFIX.length - 3)}...`;
+    truncated = true;
+  }
+
+  return `${truncated ? TRUNCATED_PATH_PREFIX : ''}${path()}`;
+}
+
+function getSiblingPosition(element: Element, parent: Element | ShadowRoot | null): string {
+  let sibling = parent?.firstElementChild ?? null;
+  let scanned = 0;
+  let sameTagCount = 0;
+  let position = 0;
+
+  while (sibling && scanned < MAX_ELEMENT_PATH_SIBLINGS) {
+    if (sibling.tagName === element.tagName) {
+      sameTagCount++;
+    }
+    if (sibling === element) {
+      position = sameTagCount;
+    }
+    scanned++;
+    if (scanned === MAX_ELEMENT_PATH_SIBLINGS) {
+      break;
+    }
+    sibling = sibling.nextElementSibling;
+  }
+
+  // Beyond the scan budget, omit the ordinal instead of guessing. At the boundary,
+  // retain a known ordinal even if we cannot establish whether the tag is unique.
+  return position > 0 && (sameTagCount > 1 || scanned === MAX_ELEMENT_PATH_SIBLINGS) ? `:nth-of-type(${position})` : '';
 }

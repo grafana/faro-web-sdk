@@ -7,7 +7,9 @@ export interface FaroUserSession {
   sessionId: string;
   lastActivity: number;
   started: number;
-  isSampled: boolean;
+  sampling?: unknown;
+  /** Retained for compatibility with other 2.x SDK packages and stored sessions. */
+  isSampled?: boolean;
   sessionMeta?: MetaSession;
 }
 

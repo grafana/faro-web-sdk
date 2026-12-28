@@ -17,12 +17,106 @@ describe('internal metas', () => {
       'shouldCapture',
       'addCaptureFilter',
       'removeCaptureFilter',
+      'setInterceptor',
+      'intercept',
+      'addSessionCreatedListener',
+      'notifySessionCreated',
+      'getSessionSamplingState',
     ];
 
     for (const key of internalKeys) {
       expect(key in metas).toBe(false);
     }
     expect(publicAPI).not.toHaveProperty('getInternalMetas');
+  });
+
+  it.each([false, true])('allows a deferred interceptor with batching %s', async (enabled) => {
+    const transport = new MockTransport();
+    const { api, metas } = initializeFaro(
+      mockConfig({ transports: [transport], batching: { enabled, sendTimeout: 0, itemLimit: 1 } })
+    );
+    const held: Array<() => void> = [];
+    const release = getInternalMetas(metas).setInterceptor((item, next) => held.push(() => next(item)));
+
+    api.pushEvent('held');
+    expect(transport.items).toHaveLength(0);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    held[0]?.();
+    expect(transport.items).toHaveLength(1);
+
+    release();
+    const drop = getInternalMetas(metas).setInterceptor(() => undefined);
+    api.pushEvent('dropped');
+    expect(transport.items).toHaveLength(1);
+
+    drop();
+    api.pushEvent('plain');
+    expect(transport.items).toHaveLength(2);
+  });
+
+  it('notifies session creation listeners and removes them', () => {
+    const { metas } = initializeFaro(mockConfig());
+    const listener = jest.fn();
+    const internal = getInternalMetas(metas);
+    const remove = internal.addSessionCreatedListener(listener);
+    internal.notifySessionCreated({ sessionId: 'one' }, 'start');
+    expect(internal.getSessionSamplingState('one')).toBeUndefined();
+    remove();
+    internal.notifySessionCreated({ sessionId: 'two' }, 'rotate');
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith({ session: { sessionId: 'one' }, reason: 'start' });
+  });
+
+  it('normalizes legacy and adaptive session sampling states', () => {
+    const { metas } = initializeFaro(mockConfig());
+    const internal = getInternalMetas(metas);
+
+    internal.notifySessionCreated({ sessionId: 'legacy-kept', sampling: { kept: true } }, 'start');
+    expect(internal.getSessionSamplingState('legacy-kept')).toEqual({ outcome: 'kept' });
+
+    internal.notifySessionCreated(
+      { sessionId: 'pending', sampling: { outcome: 'pending', replay: 'dropped' } },
+      'start'
+    );
+    expect(internal.getSessionSamplingState('pending')).toEqual({ outcome: 'pending', replay: 'dropped' });
+
+    internal.notifySessionCreated({ sessionId: 'invalid', sampling: { kept: 'yes' } }, 'start');
+    expect(internal.getSessionSamplingState('invalid')).toBeUndefined();
+
+    internal.addSessionCreatedListener(({ session }) => {
+      session.sampling = { outcome: 'dropped' };
+    });
+    internal.notifySessionCreated({ sessionId: 'listener-updated', sampling: { outcome: 'pending' } }, 'start');
+    expect(internal.getSessionSamplingState('listener-updated')).toEqual({ outcome: 'dropped' });
+  });
+
+  it('allows one interceptor owner at a time and cleanup only releases its own interceptor', () => {
+    const { metas } = initializeFaro(mockConfig());
+    const internal = getInternalMetas(metas);
+    const first = () => undefined;
+    const release = internal.setInterceptor(first);
+
+    expect(() => internal.setInterceptor(() => undefined)).toThrow('A transport interceptor is already installed');
+    release();
+    expect(() => internal.setInterceptor(() => undefined)).not.toThrow();
+  });
+
+  it.each([false, true])('does not deliver a held item released while paused with batching %s', async (enabled) => {
+    const transport = new MockTransport();
+    const faro = initializeFaro(
+      mockConfig({ transports: [transport], batching: { enabled, sendTimeout: 0, itemLimit: 1 } })
+    );
+    let release: (() => void) | undefined;
+    getInternalMetas(faro.metas).setInterceptor((_item, next) => {
+      release = () => next(_item);
+    });
+
+    faro.api.pushEvent('held');
+    faro.pause();
+    release?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(transport.items).toEqual([]);
   });
 
   it('isolates capture filters and session update listeners between SDK instances', () => {
