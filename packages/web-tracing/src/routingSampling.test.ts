@@ -1,6 +1,6 @@
 import { context, ROOT_CONTEXT, trace, TraceFlags } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
-import { BasicTracerProvider, SamplingDecision, StackContextManager } from '@opentelemetry/sdk-trace-web';
+import { SamplingDecision, StackContextManager, TracerProvider } from '@opentelemetry/sdk-trace';
 
 import { FaroPausablePropagator } from './faroPausablePropagator';
 import { RoutingTracerProvider } from './routingTracerProvider';
@@ -30,7 +30,7 @@ describe('routing session sampling and propagation', () => {
 
   it('keeps default propagation eligible for an unsampled app session', () => {
     let suppressPropagation = false;
-    const appProvider = new BasicTracerProvider({
+    const appProvider = new TracerProvider({
       sampler: { shouldSample: () => ({ decision: SamplingDecision.NOT_RECORD }) },
     });
     const registration: TracingRegistration = {
