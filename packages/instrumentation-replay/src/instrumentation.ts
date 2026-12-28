@@ -98,6 +98,8 @@ export class ReplayInstrumentation extends BaseInstrumentation {
   // Prevent an invalidated attempt from reviving if the same session returns.
   private attemptRevision = 0;
 
+  private unsubscribeSampling?: () => void;
+
   private readonly metasListener = (): void => {
     this.checkAndUpdateRecording(true);
   };
@@ -198,6 +200,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     // Listen for session changes. Starts triggered from the listener are deferred out
     // of the call stack (see scheduleStartRecording).
     this.metas.addListener(this.metasListener);
+    this.unsubscribeSampling = getInternalMetas(this.metas).addSessionSamplingListener?.(this.metasListener);
     window.addEventListener('pagehide', this.pageHideListener, { capture: true });
     window.addEventListener('pageshow', this.pageShowListener, { capture: true });
     window.addEventListener('storage', this.storageListener);
@@ -322,25 +325,19 @@ export class ReplayInstrumentation extends BaseInstrumentation {
       return null;
     }
 
-    const sessionId = session.id ?? null;
-    const isSampled = this.isSessionSampled(sessionId);
-
-    if (sessionId === null || !isSampled || !this.shouldReplaySample(sessionId)) {
+    const sessionId = session.id;
+    if (sessionId == null) {
       return null;
     }
-
-    return sessionId;
-  }
-
-  private isSessionSampled(sessionId: string | null): boolean {
-    if (sessionId === null) {
-      return false;
+    const internal = getInternalMetas(this.metas);
+    const sampling = internal.getSessionSamplingState(sessionId);
+    const kept = sampling ? sampling.outcome === 'kept' : session.attributes?.['isSampled'] === 'true';
+    if (!kept || sampling?.replay === 'pending' || sampling?.replay === 'dropped') {
+      return null;
     }
-    const sampling = getInternalMetas(this.metas).getSessionSamplingState(sessionId);
-    const outcome = sampling?.replay ?? sampling?.outcome;
-    return (
-      outcome === 'kept' || (sampling === undefined && this.api.getSession()?.attributes?.['isSampled'] === 'true')
-    );
+    // Older Core bundles can only return a stored snapshot. Preserve the local rate there.
+    const explicitKeep = sampling?.replay === 'kept' && typeof internal.addSessionSamplingListener === 'function';
+    return explicitKeep || this.shouldReplaySample(sessionId) ? sessionId : null;
   }
 
   private shouldReplaySample(sessionId: string): boolean {
@@ -474,12 +471,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
       return false;
     }
 
-    const session = this.api.getSession();
-    return (
-      session?.id === this.recordingState.sessionId &&
-      this.isSessionSampled(this.recordingState.sessionId) &&
-      this.shouldReplaySample(this.recordingState.sessionId)
-    );
+    return this.currentEligibleSessionId() === this.recordingState.sessionId;
   }
 
   // rrweb can emit snapshots synchronously before returning its stop function.
@@ -874,6 +866,8 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     document.removeEventListener('prerenderingchange', this.prerenderListener);
     this.pendingStart = false;
     this.metas.removeListener?.(this.metasListener);
+    this.unsubscribeSampling?.();
+    this.unsubscribeSampling = undefined;
     window.removeEventListener('pagehide', this.pageHideListener, { capture: true });
     window.removeEventListener('pageshow', this.pageShowListener, { capture: true });
     window.removeEventListener('storage', this.storageListener);

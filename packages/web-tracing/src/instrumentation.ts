@@ -1,12 +1,14 @@
-import { context, propagation, trace } from '@opentelemetry/api';
+import { context, propagation, trace, TraceFlags } from '@opentelemetry/api';
 import type { Attributes, Span, Tracer, TracerOptions } from '@opentelemetry/api';
-import { isUrlIgnored, W3CTraceContextPropagator } from '@opentelemetry/core';
+import { globalErrorHandler, isUrlIgnored, suppressTracing, W3CTraceContextPropagator } from '@opentelemetry/core';
 import { registerInstrumentations } from '@opentelemetry/instrumentation';
 import type { Instrumentation } from '@opentelemetry/instrumentation';
 import { defaultResource, resourceFromAttributes } from '@opentelemetry/resources';
 import {
   BatchSpanProcessor,
+  type ReadableSpan,
   SamplingDecision,
+  type SpanExporter,
   StackContextManager,
   WebTracerProvider,
 } from '@opentelemetry/sdk-trace-web';
@@ -30,7 +32,7 @@ import { FaroPausablePropagator } from './faroPausablePropagator';
 import { FaroTraceExporter } from './faroTraceExporter';
 import { getDefaultOTELInstrumentations } from './getDefaultOTELInstrumentations';
 import { RoutingTracerProvider } from './routingTracerProvider';
-import { getSamplingDecision, isSessionSampled } from './sampler';
+import { getSamplingDecision, hasSamplingAdapter, isSessionSampled } from './sampler';
 import {
   ATTR_BROWSER_BRANDS,
   ATTR_BROWSER_LANGUAGE,
@@ -251,6 +253,40 @@ function installRoutingCaptureGates(
   registry.captureGatesInstalled = true;
 }
 
+// OpenTelemetry's batch processor filters record-only spans. Hand those
+// directly to Faro's local sampling adapter without changing trace flags.
+class SessionBatchSpanProcessor extends BatchSpanProcessor {
+  private closed = false;
+
+  constructor(private readonly localExporter: SpanExporter) {
+    super(localExporter, {
+      scheduledDelayMillis: TracingInstrumentation.SCHEDULED_BATCH_DELAY_MS,
+      maxExportBatchSize: 30,
+    });
+  }
+
+  override onEnd(span: ReadableSpan): void {
+    if (this.closed) {
+      return;
+    }
+    if ((span.spanContext().traceFlags & TraceFlags.SAMPLED) === 0) {
+      // Preserve the batch processor's suppression of exporter-generated spans.
+      try {
+        context.with(suppressTracing(context.active()), () => this.localExporter.export([span], () => {}));
+      } catch (error) {
+        globalErrorHandler(error instanceof Error ? error : String(error));
+      }
+      return;
+    }
+    super.onEnd(span);
+  }
+
+  override shutdown(): Promise<void> {
+    this.closed = true;
+    return super.shutdown();
+  }
+}
+
 // the providing of app name here is not great
 // should delay initialization and provide the full Faro config,
 // taking app name from it
@@ -381,6 +417,9 @@ export class TracingInstrumentation extends BaseInstrumentation {
     const provider = this.createProvider(options, lifecycle);
     const pageRouteMatcherBaseUrl = typeof location !== 'undefined' ? location.href : undefined;
     const apiMatcherBaseUrl = typeof document !== 'undefined' ? document.baseURI : pageRouteMatcherBaseUrl;
+    const shouldOmit = () =>
+      options.omitTraceContextForUnsampledSessions === true && !isSessionSampled(this.api.getSession(), this.metas);
+    const paused = () => this.transports.isPaused() || lifecycle.isExpired;
     this.routingProvider = provider;
     this.tracingLifecycle = lifecycle;
     const registration = registerTracingRegistration({
@@ -415,10 +454,9 @@ export class TracingInstrumentation extends BaseInstrumentation {
       },
       provider,
       isPaused: () => this.transports.isPaused(),
-      shouldSuppressTraceContext: () =>
-        this.transports.isPaused() ||
-        lifecycle.isExpired ||
-        (options.omitTraceContextForUnsampledSessions === true && !isSessionSampled(this.api.getSession(), this.metas)),
+      shouldSuppressTraceContext: () => paused() || shouldOmit(),
+      // An omitted request header must not prevent a later local trigger.
+      shouldSuppressCapture: () => paused() || (shouldOmit() && !hasSamplingAdapter(this.metas)),
       shouldDropLateWork: () => lifecycle.isExpired,
       allowAuxiliarySpan: (parentSpan) => lifecycle.allowAuxiliarySpan(parentSpan),
       onSpanDropped: (span) => lifecycle.endSpan(span),
@@ -497,8 +535,9 @@ export class TracingInstrumentation extends BaseInstrumentation {
 
           const registration = attribution.registration;
           let suppressionLatched = false;
-          const shouldSuppressTraceContext = () => {
-            const suppressed = registration?.shouldSuppressTraceContext?.() === true;
+          const shouldSuppressCapture = () => {
+            const suppressed =
+              (registration?.shouldSuppressCapture ?? registration?.shouldSuppressTraceContext)?.() === true;
             suppressionLatched ||= suppressed;
             return suppressionLatched;
           };
@@ -507,14 +546,14 @@ export class TracingInstrumentation extends BaseInstrumentation {
             return {
               registration,
               ...(routeManualSpansByPage ? { strategy: attribution.strategy, fallback: attribution.fallback } : {}),
-              shouldSuppress: shouldSuppressTraceContext,
-              isSuppressed: () => shouldSuppressTraceContext() || registration?.shouldDropLateWork?.() === true,
+              shouldSuppress: shouldSuppressCapture,
+              isSuppressed: () => shouldSuppressCapture() || registration?.shouldDropLateWork?.() === true,
             };
           }
 
           const shouldSuppress = () => {
             const suppressed =
-              shouldSuppressTraceContext() ||
+              shouldSuppressCapture() ||
               isUrlIgnored(requestUrl, [...(registration?.configuration.appIgnoreUrls ?? [])]);
             suppressionLatched ||= suppressed;
             return suppressionLatched;
@@ -878,6 +917,9 @@ export class TracingInstrumentation extends BaseInstrumentation {
       resource,
       sampler: {
         shouldSample: () => {
+          if (this.transports.isPaused() && hasSamplingAdapter(this.metas)) {
+            return { decision: SamplingDecision.NOT_RECORD };
+          }
           // Drop speculative spans before OpenTelemetry can queue them for export after activation.
           if (
             this.config.sessionTracking?.enabled &&
@@ -898,14 +940,10 @@ export class TracingInstrumentation extends BaseInstrumentation {
 
   private createDefaultSpanProcessor(lifecycle?: TracingLifecycle) {
     return new FaroMetaAttributesSpanProcessor(
-      new BatchSpanProcessor(
+      new SessionBatchSpanProcessor(
         lifecycle
           ? new TracingLifecycleExporter(new FaroTraceExporter({ api: this.api }), lifecycle)
-          : new FaroTraceExporter({ api: this.api }),
-        {
-          scheduledDelayMillis: TracingInstrumentation.SCHEDULED_BATCH_DELAY_MS,
-          maxExportBatchSize: 30,
-        }
+          : new FaroTraceExporter({ api: this.api })
       ),
       this.metas
     );

@@ -1,4 +1,5 @@
 import { type TransportItem, TransportItemType, type Transports } from '../../transports';
+import { actionCaptures } from '../../transports/actionItems';
 import { dateNow, genShortID, monoNow, Observable, stringifyObjectValues } from '../../utils';
 import type { EventsAPI } from '../events/types';
 import { ItemBuffer } from '../ItemBuffer';
@@ -27,6 +28,7 @@ export default class UserAction
   private _state: UserActionState;
   private _itemBuffer: ItemBuffer<TransportItem>;
   private _transports: Transports;
+  private completions?: WeakMap<TransportItem, (completed: TransportItem) => void>;
   private _pushEvent: EventsAPI['pushEvent'];
 
   constructor({
@@ -66,10 +68,23 @@ export default class UserAction
 
   addItem(item: TransportItem): boolean {
     if (this._state === UserActionState.Started) {
+      const complete = actionCaptures.get(this._transports)?.(item);
+      if (complete) {
+        (this.completions ??= new WeakMap()).set(item, complete);
+      }
       this._itemBuffer.addItem(item);
       return true;
     }
     return false;
+  }
+
+  private submit(item: TransportItem, completed = item): void {
+    const finish = this.completions?.get(item);
+    if (finish) {
+      finish(completed);
+    } else {
+      this._transports.execute(completed);
+    }
   }
 
   private _start(): void {
@@ -96,7 +111,7 @@ export default class UserAction
     if (this._state === UserActionState.Started) {
       // Empty the buffer
       this._itemBuffer.flushBuffer((item) => {
-        this._transports.execute(item);
+        this.submit(item);
       });
     }
 
@@ -118,7 +133,7 @@ export default class UserAction
     this._state = UserActionState.Ended;
     this._itemBuffer.flushBuffer((item) => {
       if (isExcludeFromUserAction(item, this.trackUserActionsExcludeItem)) {
-        this._transports.execute(item);
+        this.submit(item);
         return;
       }
 
@@ -133,7 +148,7 @@ export default class UserAction
         },
       } as TransportItem;
 
-      this._transports.execute(userActionItem);
+      this.submit(item, userActionItem);
     });
 
     this._state = UserActionState.Ended;

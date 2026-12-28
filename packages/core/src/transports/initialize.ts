@@ -6,6 +6,7 @@ import type { Metas } from '../metas';
 import { captureMetas, isMetaCaptured, markMetaCaptured } from '../metas/capture';
 import type { UnpatchedConsole } from '../unpatchedConsole';
 
+import { actionCaptures } from './actionItems';
 import { BatchExecutor } from './batchExecutor';
 import { TransportItemType } from './const';
 import type { BeforeSendHook, Transport, TransportItem, Transports } from './types';
@@ -146,6 +147,17 @@ export function initializeTransports(
   //    instantly.
   // 3i. If batching is enabled, enqueue the signal
   // 3ii. Send the signal instantly to all un-batched transports
+  const deliver = (item: TransportItem) => {
+    // A held item may have been captured before pause().
+    if (config.paused) {
+      return;
+    }
+    if (config.batching?.enabled) {
+      batchExecutor?.addItem(item);
+    }
+    instantSend(item);
+  };
+
   const execute: Transports['execute'] = (item) => {
     if (config.paused || !getInternalMetas(metas).shouldCapture()) {
       return;
@@ -174,18 +186,7 @@ export function initializeTransports(
       };
     }
 
-    getInternalMetas(metas).intercept(item, (nextItem) => {
-      // Interceptors may defer an item until well after it entered the SDK.
-      // Do not let a release during a paused interval bypass pause().
-      if (config.paused) {
-        return;
-      }
-      if (config.batching?.enabled) {
-        batchExecutor?.addItem(nextItem);
-      }
-
-      instantSend(nextItem);
-    });
+    getInternalMetas(metas).intercept(item, deliver);
   };
 
   const getBeforeSendHooks: Transports['getBeforeSendHooks'] = () => [...beforeSendHooks];
@@ -235,7 +236,7 @@ export function initializeTransports(
     config.paused = false;
   };
 
-  return {
+  const pipeline: Transports = {
     onChange,
     add,
     addBeforeSendHooks,
@@ -250,6 +251,17 @@ export function initializeTransports(
     },
     unpause,
   };
+  actionCaptures.set(pipeline, (item) => {
+    const internal = getInternalMetas(metas);
+    if (!internal.captureActionItem) {
+      return undefined;
+    }
+    if (config.paused || !internal.shouldCapture()) {
+      return () => undefined;
+    }
+    return internal.captureActionItem(item, deliver);
+  });
+  return pipeline;
 }
 /**
  * Removes the `payload.originalError` property from the provided `TransportItem[]` parameter.

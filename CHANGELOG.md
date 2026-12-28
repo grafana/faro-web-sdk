@@ -16,6 +16,7 @@
 
 ### Bug Fixes
 
+- **session:** recover from malformed session data and stop storage updates when session instrumentation is removed
 - **core:** prevent isolated initialization from replacing an existing non-isolated `faro` export
   ([#1846](https://github.com/grafana/faro-web-sdk/issues/1846)).
 - **session:** synchronize volatile sessions between same-origin frames after session rotation
