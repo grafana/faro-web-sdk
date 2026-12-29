@@ -90,6 +90,17 @@ describe('performanceUtils', () => {
     expect(faroResourceTiming.tlsNegotiationTime).toBe('0');
   });
 
+  it('reports no response time for a cross-origin resource without Timing-Allow-Origin', () => {
+    const faroResourceTiming = createFaroResourceTiming({
+      ...performanceResourceEntry,
+      requestStart: 0,
+      responseStart: 0,
+      responseEnd: 3098,
+    });
+
+    expect(faroResourceTiming.responseTime).toBe('0');
+  });
+
   it(`extracts httpHost from the resource name`, () => {
     expect(createFaroResourceTiming({ name: 'http://example.com/path' } as any).httpHost).toBe('example.com');
     expect(createFaroResourceTiming({ name: 'http://example.com:8080/path' } as any).httpHost).toBe('example.com:8080');

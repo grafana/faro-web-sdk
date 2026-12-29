@@ -137,7 +137,9 @@ export function createFaroResourceTiming(resourceEntryRaw: PerformanceResourceTi
     responseStatus: toFaroPerformanceTimingString(responseStatus),
     redirectTime: toFaroPerformanceTimingString(redirectEnd - redirectStart),
     requestTime: toFaroPerformanceTimingString(responseStart - requestStart),
-    responseTime: toFaroPerformanceTimingString(responseEnd - responseStart),
+    // responseStart is 0 for cross-origin resources served without a Timing-Allow-Origin header, while responseEnd
+    // is still set. Subtracting it would report a time-origin timestamp as a duration.
+    responseTime: toFaroPerformanceTimingString(responseStart > 0 ? responseEnd - responseStart : 0),
     fetchTime: toFaroPerformanceTimingString(responseEnd - fetchStart),
     // workerStart is 0 when the request is not intercepted by a service worker (W3C Resource Timing spec).
     // fetchStart is a timeOrigin-relative timestamp, not a duration, so guard against reporting it as the
