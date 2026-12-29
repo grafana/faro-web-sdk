@@ -47,6 +47,8 @@ describe('Sampling.', () => {
 
     it.each<[number, number, boolean]>([
       [0, 0.5, true],
+      [0, 2 ** -40, true],
+      [1, 2 ** -40, false],
       [2 ** 31 - 1, 0.5, true],
       [2 ** 31, 0.5, false],
       [2 ** 31 + 1, 0.5, false],
@@ -69,6 +71,30 @@ describe('Sampling.', () => {
       expect(cryptoSpy).toHaveBeenCalledWith(new Uint32Array([value]));
       expect(randomSpy).not.toHaveBeenCalled();
     });
+  });
+
+  it.each([
+    [2 ** -40, 2 ** -32],
+    [0.1, 429496730 / 2 ** 32],
+    [1 - Number.EPSILON, undefined],
+  ] as const)('records the effective 32-bit draw probability for %p', (samplingRate, probability) => {
+    window.sessionStorage.removeItem(STORAGE_KEY);
+    jest.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation((array) => array);
+    const instrumentation = new SessionInstrumentation();
+    const faro = initializeFaro(
+      mockConfig({
+        instrumentations: [instrumentation],
+        sessionTracking: { enabled: true, persistent: false, samplingRate, session: { id: 'rare' } },
+      })
+    );
+    try {
+      const verdict = JSON.parse(window.sessionStorage.getItem(STORAGE_KEY)!).sampling;
+      expect(verdict.kept).toBe(true);
+      expect(verdict.probability).toBe(probability);
+    } finally {
+      faro.instrumentations.remove(instrumentation);
+      window.sessionStorage.removeItem(STORAGE_KEY);
+    }
   });
 
   it.each([undefined, null])('Uses the default rate when samplingRate is %s.', (rate) => {
@@ -146,6 +172,16 @@ describe('Sampling.', () => {
       expect(randomSpy).toHaveBeenCalledTimes(1);
     });
 
+    it('uses the same 32-bit probability for a fallback draw below the first nonzero integer', () => {
+      initializeFaro(mockConfig({ sessionTracking: { samplingRate: 2 ** -40 } }));
+      jest
+        .spyOn(Math, 'random')
+        .mockReturnValueOnce(2 ** -33)
+        .mockReturnValueOnce(2 ** -32);
+      expect(isSampled()).toBe(true);
+      expect(isSampled()).toBe(false);
+    });
+
     it.each<[number, boolean]>([
       [0, false],
       [1, true],
@@ -180,7 +216,9 @@ describe('Sampling.', () => {
 
       try {
         expect(faro.api.getSession()?.attributes?.['isSampled']).toBe(String(expected));
-        expect(JSON.parse(window.sessionStorage.getItem(STORAGE_KEY)!).sampling).toEqual({ kept: expected });
+        expect(JSON.parse(window.sessionStorage.getItem(STORAGE_KEY)!).sampling).toEqual(
+          expected ? { kept: true, probability: 0.5, decisionId: expect.any(String) } : { kept: false }
+        );
         faro.api.pushEvent('after-initialization');
         expect(
           transport.items.some((item) => 'name' in item.payload && item.payload.name === 'after-initialization')

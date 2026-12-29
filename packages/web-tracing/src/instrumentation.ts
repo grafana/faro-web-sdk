@@ -30,7 +30,13 @@ import { FaroPausablePropagator } from './faroPausablePropagator';
 import { FaroTraceExporter } from './faroTraceExporter';
 import { getDefaultOTELInstrumentations } from './getDefaultOTELInstrumentations';
 import { RoutingTracerProvider } from './routingTracerProvider';
-import { getSamplingDecision, isSessionSampled } from './sampler';
+import {
+  getSessionSampling,
+  isSessionSampled,
+  rememberPropagatedSpan,
+  SessionSamplingProcessor,
+  spanKey,
+} from './sampler';
 import {
   ATTR_BROWSER_BRANDS,
   ATTR_BROWSER_LANGUAGE,
@@ -422,6 +428,7 @@ export class TracingInstrumentation extends BaseInstrumentation {
       shouldDropLateWork: () => lifecycle.isExpired,
       allowAuxiliarySpan: (parentSpan) => lifecycle.allowAuxiliarySpan(parentSpan),
       onSpanDropped: (span) => lifecycle.endSpan(span),
+      onSpanPropagated: (key) => rememberPropagatedSpan(this.metas, key),
       warn: (message) => this.logWarn(message),
     });
 
@@ -713,8 +720,18 @@ export class TracingInstrumentation extends BaseInstrumentation {
     }
 
     propagation.setGlobalPropagator(
-      new FaroPausablePropagator(options.propagator ?? new W3CTraceContextPropagator(), (injectionContext) =>
-        routingProvider.shouldSuppressContext(injectionContext)
+      new FaroPausablePropagator(
+        options.propagator ?? new W3CTraceContextPropagator(),
+        (injectionContext) => routingProvider.shouldSuppressContext(injectionContext),
+        (span) => {
+          const key = spanKey(span.spanContext());
+          const owner = routingProvider.getResolution(span)?.registration;
+          // A copied SpanContext has no routing entry. Only the app that started
+          // this exact trace/span pair can record its first propagation.
+          for (const registration of owner ? [owner] : getActiveTracingRegistrations()) {
+            registration.onSpanPropagated?.(key);
+          }
+        }
       )
     );
 
@@ -770,7 +787,8 @@ export class TracingInstrumentation extends BaseInstrumentation {
         options.propagator ?? new W3CTraceContextPropagator(),
         () =>
           this.transports.isPaused() ||
-          (omitForUnsampledSessions && !isSessionSampled(this.api.getSession(), this.metas))
+          (omitForUnsampledSessions && !isSessionSampled(this.api.getSession(), this.metas)),
+        (span) => rememberPropagatedSpan(this.metas, spanKey(span.spanContext()))
       ),
       contextManager: options.contextManager,
     });
@@ -870,6 +888,7 @@ export class TracingInstrumentation extends BaseInstrumentation {
     const resource = defaultResource().merge(resourceFromAttributes(attributes));
 
     const spanProcessor = options.spanProcessor ?? this.createDefaultSpanProcessor(lifecycle);
+    const sampling = new SessionSamplingProcessor(this.metas);
     const managedSpanProcessor = lifecycle
       ? new TracingLifecycleSpanProcessor(spanProcessor, lifecycle)
       : spanProcessor;
@@ -877,7 +896,7 @@ export class TracingInstrumentation extends BaseInstrumentation {
     return new WebTracerProvider({
       resource,
       sampler: {
-        shouldSample: () => {
+        shouldSample: (parentContext, traceId) => {
           // Drop speculative spans before OpenTelemetry can queue them for export after activation.
           if (
             this.config.sessionTracking?.enabled &&
@@ -887,12 +906,13 @@ export class TracingInstrumentation extends BaseInstrumentation {
           }
           // An earlier activation listener can start a span before the session is initialized.
           // Reconcile it before sampling, since nonrecording spans never reach metadata capture.
-          return {
-            decision: getSamplingDecision(captureMetas(this.metas).session, this.metas),
-          };
+          const session = captureMetas(this.metas).session;
+          const { decision, probability } = getSessionSampling(session, this.metas);
+          const parent = trace.getSpanContext(parentContext);
+          return { decision, traceState: sampling.getTraceState(traceId, parent, probability) };
         },
       },
-      spanProcessors: [managedSpanProcessor],
+      spanProcessors: [sampling, managedSpanProcessor],
     });
   }
 

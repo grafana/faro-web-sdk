@@ -22,6 +22,7 @@ describe('internal metas', () => {
       'addSessionCreatedListener',
       'notifySessionCreated',
       'getSessionSamplingState',
+      'sampledSpans',
     ];
 
     for (const key of internalKeys) {
@@ -88,6 +89,12 @@ describe('internal metas', () => {
     });
     internal.notifySessionCreated({ sessionId: 'listener-updated', sampling: { outcome: 'pending' } }, 'start');
     expect(internal.getSessionSamplingState('listener-updated')).toEqual({ outcome: 'dropped' });
+  });
+
+  it.each([0, -1, 1, 2, NaN, '0.5'])('ignores invalid stored fractional probability %p', (probability) => {
+    const internal = getInternalMetas(initializeFaro(mockConfig()).metas);
+    internal.notifySessionCreated({ sessionId: 'resumed', sampling: { kept: true, probability } }, 'resume');
+    expect(internal.getSessionSamplingState('resumed')).toEqual({ outcome: 'kept' });
   });
 
   it('allows one interceptor owner at a time and cleanup only releases its own interceptor', () => {
