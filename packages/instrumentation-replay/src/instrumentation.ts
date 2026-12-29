@@ -232,7 +232,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     return documentLocalCheckpointStorage;
   }
 
-  private checkAndUpdateRecording(deferStart: boolean): void {
+  private checkAndUpdateRecording(deferStart: boolean, retryCapture = true): void {
     if (this.pageHidden) {
       return;
     }
@@ -289,13 +289,13 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     if (deferStart) {
       this.scheduleStartRecording();
     } else {
-      this.startRecording(sessionId);
+      this.startRecording(sessionId, retryCapture);
     }
   }
 
   // Defer starts out of re-entrant metadata callbacks and transport hooks.
   // Re-evaluate the latest session when the coalesced start executes.
-  private scheduleStartRecording(): void {
+  private scheduleStartRecording(retryCapture = true): void {
     if (this.pendingStart) {
       return;
     }
@@ -311,7 +311,7 @@ export class ReplayInstrumentation extends BaseInstrumentation {
         return;
       }
 
-      this.checkAndUpdateRecording(false);
+      this.checkAndUpdateRecording(false, retryCapture);
     });
   }
 
@@ -596,9 +596,11 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     }
   }
 
-  private startRecording(sessionId: string): void {
+  private startRecording(sessionId: string, retryCapture: boolean): void {
+    let captured = false;
     try {
       captureMetas(this.metas, () => {
+        captured = true;
         // A capture listener may have reinitialized and started this instrumentation.
         if (this.isRecording) {
           return;
@@ -635,6 +637,10 @@ export class ReplayInstrumentation extends BaseInstrumentation {
       });
     } catch (err) {
       this.logWarn('Failed to start session replay', err);
+      // Retry a failed capture once outside this capture cycle, before any recorder side effects.
+      if (!captured && retryCapture) {
+        this.scheduleStartRecording(false);
+      }
     }
   }
 
