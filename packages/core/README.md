@@ -82,8 +82,10 @@ The `api` property on the Faro instance contains all the necessary methods to pu
   - `type` - the type of exception. Default value: `error.name` or `"error"`.
   - `context` - a key-value object of additional context attached to the exception.
   - `fingerprint` - a custom grouping fingerprint used for error aggregation.
-  - `fatal` - boolean flag marking the exception as fatal (e.g. crash / ANR). Participates in dedupe so a fatal
-    and non-fatal error with otherwise identical payload are reported as separate events.
+  - `category` - how the exception happened (`crash`, `hang`, `os_kill`, `handled_error`, or `unhandled_error`).
+    Defaults to `handled_error` (`window.onerror` and unhandled promise rejections send `unhandled_error`).
+    Participates in dedupe so identical errors with different categories are reported as separate events.
+  - `fatal` - _(deprecated)_ use `category` instead. No longer sent in exception payloads or used in dedupe.
   - `spanContext` - `{ traceId, spanId }` to attach the exception to an explicit trace/span. Defaults to the
     currently active trace context.
   - `timestampOverwriteMs` - override the exception timestamp (milliseconds since epoch). Defaults to now.
@@ -116,7 +118,7 @@ The `api` property on the Faro instance contains all the necessary methods to pu
 
   faro.api.pushError(new Error('Custom grouping'), { fingerprint: 'login-network-failure' });
 
-  faro.api.pushError(new Error('App crashed'), { fatal: true });
+  faro.api.pushError(new Error('Unhandled failure'), { category: 'unhandled_error' });
   ```
 
 ## Events

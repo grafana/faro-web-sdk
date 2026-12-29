@@ -22,7 +22,7 @@ import type { UserActionsAPI } from '../userActions';
 import { addItemToUserActionBuffer } from '../userActions/initialize';
 import { shouldIgnoreEvent } from '../utils';
 
-import { defaultExceptionType } from './const';
+import { defaultExceptionCategory, defaultExceptionType } from './const';
 import type { ErrorWithIndexProperties, ExceptionEvent, ExceptionsAPI, StacktraceParser } from './types';
 
 let stacktraceParser: StacktraceParser | undefined;
@@ -45,8 +45,10 @@ export function initializeExceptionsAPI({
 }): ExceptionsAPI {
   internalLogger.debug('Initializing exceptions API');
 
-  let lastPayload: Pick<ExceptionEvent, 'type' | 'value' | 'stacktrace' | 'context' | 'fingerprint' | 'fatal'> | null =
-    null;
+  let lastPayload: Pick<
+    ExceptionEvent,
+    'type' | 'value' | 'stacktrace' | 'context' | 'fingerprint' | 'category'
+  > | null = null;
 
   stacktraceParser = config.parseStacktrace ?? stacktraceParser;
 
@@ -71,7 +73,7 @@ export function initializeExceptionsAPI({
       timestampOverwriteMs,
       originalError,
       fingerprint,
-      fatal,
+      category,
     } = {}
   ) => {
     if (isErrorIgnored(ignoreErrors, originalError ?? error)) {
@@ -89,6 +91,7 @@ export function initializeExceptionsAPI({
       const payload: ExceptionEvent<typeof preserveOriginalError> = {
         type: type || error.name || defaultExceptionType,
         value: error.message,
+        category: category || defaultExceptionCategory,
         timestamp: timestampOverwriteMs ? timestampToIsoString(timestampOverwriteMs) : getCurrentTimestamp(),
         trace: spanContext
           ? {
@@ -99,7 +102,6 @@ export function initializeExceptionsAPI({
         ...(isEmpty(ctx) ? {} : { context: ctx }),
         ...(preserveOriginalError ? { originalError } : {}),
         ...(fingerprint ? { fingerprint } : {}),
-        ...(fatal !== undefined ? { fatal } : {}),
       };
 
       stackFrames = stackFrames ?? (error.stack ? stacktraceParser?.(error).frames : undefined);
@@ -116,7 +118,7 @@ export function initializeExceptionsAPI({
         stacktrace: payload.stacktrace,
         context: payload.context,
         fingerprint: payload.fingerprint,
-        fatal: payload.fatal ?? false,
+        category: payload.category,
       };
 
       if (!skipDedupe && config.dedupe && !isNull(lastPayload) && deepEqual(testingPayload, lastPayload)) {

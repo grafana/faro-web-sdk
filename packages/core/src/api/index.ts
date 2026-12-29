@@ -6,6 +6,7 @@ export type { EventAttributes, EventEvent, EventsAPI, PushEventOptions } from '.
 
 export { defaultExceptionType, defaultErrorArgsSerializer } from './exceptions';
 export type {
+  ExceptionCategory,
   ExceptionEvent,
   ExceptionStackFrame,
   ExceptionsAPI,

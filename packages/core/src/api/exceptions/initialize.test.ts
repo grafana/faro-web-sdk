@@ -6,7 +6,13 @@ import type { API } from '../types';
 import UserAction from '../userActions/userAction';
 
 import { initializeExceptionsAPI } from './initialize';
-import type { ExceptionEvent, ExceptionEventExtended, ExceptionStackFrame, PushErrorOptions } from './types';
+import type {
+  ExceptionCategory,
+  ExceptionEvent,
+  ExceptionEventExtended,
+  ExceptionStackFrame,
+  PushErrorOptions,
+} from './types';
 
 describe('api.exceptions', () => {
   function createAPI({ dedupe }: { dedupe: boolean } = { dedupe: true }): [API, MockTransport] {
@@ -130,18 +136,44 @@ describe('api.exceptions', () => {
       expect(evt.fingerprint).toBeUndefined();
     });
 
-    it('includes fatal in payload when provided', () => {
-      api.pushError(new Error('test'), { fatal: true });
-      expect(transport.items).toHaveLength(1);
-      const evt = transport.items[0]?.payload as ExceptionEvent;
-      expect(evt.fatal).toBe(true);
-    });
-
-    it('does not include fatal in payload when not provided', () => {
+    it('defaults category to handled_error when not provided', () => {
       api.pushError(new Error('test'));
       expect(transport.items).toHaveLength(1);
       const evt = transport.items[0]?.payload as ExceptionEvent;
-      expect(evt.fatal).toBeUndefined();
+      expect(evt.category).toBe('handled_error');
+      expect('fatal' in evt).toBe(false);
+    });
+
+    it('defaults category to handled_error when explicitly undefined', () => {
+      api.pushError(new Error('test'), { category: undefined });
+      expect(transport.items).toHaveLength(1);
+      const evt = transport.items[0]?.payload as ExceptionEvent;
+      expect(evt.category).toBe('handled_error');
+    });
+
+    it.each<ExceptionCategory>(['crash', 'hang', 'os_kill', 'handled_error', 'unhandled_error'])(
+      'includes category %s in payload when provided',
+      (category) => {
+        api.pushError(new Error(`test ${category}`), { category });
+        expect(transport.items).toHaveLength(1);
+        const evt = transport.items[0]?.payload as ExceptionEvent;
+        expect(evt.category).toBe(category);
+      }
+    );
+
+    it('does not include deprecated fatal in payload even when provided', () => {
+      api.pushError(new Error('test'), { fatal: true });
+      api.pushError(new Error('test2'), { fatal: false });
+      expect(transport.items).toHaveLength(2);
+
+      const evt1 = transport.items[0]?.payload as ExceptionEvent;
+      const evt2 = transport.items[1]?.payload as ExceptionEvent;
+      expect('fatal' in evt1).toBe(false);
+      expect(evt1.fatal).toBeUndefined();
+      expect(evt1.category).toBe('handled_error');
+      expect('fatal' in evt2).toBe(false);
+      expect(evt2.fatal).toBeUndefined();
+      expect(evt2.category).toBe('handled_error');
     });
 
     describe('Filtering', () => {
@@ -155,30 +187,42 @@ describe('api.exceptions', () => {
         expect(transport.items).toHaveLength(2);
       });
 
-      it("doesn't filter events with same error but different fatal values", () => {
+      it("doesn't filter events with same error but different categories", () => {
         const error = new Error('test');
 
-        api.pushError(error, { fatal: true });
+        api.pushError(error, { category: 'handled_error' });
         expect(transport.items).toHaveLength(1);
 
-        api.pushError(error, { fatal: false });
+        api.pushError(error, { category: 'unhandled_error' });
         expect(transport.items).toHaveLength(2);
+        expect((transport.items[0]?.payload as ExceptionEvent).category).toBe('handled_error');
+        expect((transport.items[1]?.payload as ExceptionEvent).category).toBe('unhandled_error');
       });
 
-      it('filters events with same error and same fatal value', () => {
+      it('filters events with same error and same category', () => {
         const error = new Error('test');
 
-        api.pushError(error, { fatal: true });
+        api.pushError(error, { category: 'unhandled_error' });
         expect(transport.items).toHaveLength(1);
 
-        api.pushError(error, { fatal: true });
+        api.pushError(error, { category: 'unhandled_error' });
         expect(transport.items).toHaveLength(1);
       });
 
-      it('filters events with omitted fatal against explicit fatal: false', () => {
+      it('filters events with omitted category against explicit category: handled_error', () => {
         const error = new Error('test');
 
         api.pushError(error);
+        expect(transport.items).toHaveLength(1);
+
+        api.pushError(error, { category: 'handled_error' });
+        expect(transport.items).toHaveLength(1);
+      });
+
+      it('ignores deprecated fatal option in deduplication', () => {
+        const error = new Error('test');
+
+        api.pushError(error, { fatal: true });
         expect(transport.items).toHaveLength(1);
 
         api.pushError(error, { fatal: false });

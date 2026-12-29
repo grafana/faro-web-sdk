@@ -11,7 +11,7 @@ export function registerOnerror(api: API): void {
       const originalError = args[4];
 
       if (value) {
-        const options: PushErrorOptions = { type, stackFrames };
+        const options: PushErrorOptions = { type, stackFrames, category: 'unhandled_error' };
 
         if (originalError != null) {
           options.originalError = originalError;

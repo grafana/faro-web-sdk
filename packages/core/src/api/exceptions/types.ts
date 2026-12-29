@@ -26,11 +26,23 @@ export interface Stacktrace {
 
 export type ExceptionContext = Record<string, string>;
 
+/**
+ * How the exception happened:
+ * - `crash`: the process ended; reported on the next launch.
+ * - `hang`: the app did not respond.
+ * - `os_kill`: the OS ended the app (for example, for memory).
+ * - `handled_error`: the app caught the error and reported it.
+ * - `unhandled_error`: the error reached a global handler and the app kept running.
+ */
+export type ExceptionCategory = 'crash' | 'hang' | 'os_kill' | 'handled_error' | 'unhandled_error';
+
 export interface ExceptionEventDefault {
   timestamp: string;
   type: string;
   value: string;
 
+  category?: ExceptionCategory;
+  /** @deprecated Use `category` instead. No longer sent in exception payloads. */
   fatal?: boolean;
   fingerprint?: string;
   stacktrace?: Stacktrace;
@@ -54,6 +66,8 @@ export type ExceptionEvent<EXTENDED = ExceptionEventDefault> = EXTENDED extends 
   : ExceptionEventDefault;
 
 export interface PushErrorOptions {
+  category?: ExceptionCategory;
+  /** @deprecated Use `category` instead. No longer sent in exception payloads. */
   fatal?: boolean;
   fingerprint?: string;
   skipDedupe?: boolean;

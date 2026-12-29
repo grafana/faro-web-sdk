@@ -3,6 +3,7 @@ export { defaultExceptionType, defaultErrorArgsSerializer } from './const';
 export { initializeExceptionsAPI } from './initialize';
 
 export type {
+  ExceptionCategory,
   ExceptionEvent,
   ExceptionStackFrame,
   ExceptionsAPI,
