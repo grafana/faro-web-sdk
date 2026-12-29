@@ -16,6 +16,8 @@
 
 ### Bug Fixes
 
+- **core:** keep up to one batch of startup signals until the first transport is added
+  ([#1806](https://github.com/grafana/faro-web-sdk/issues/1806)).
 - **core:** prevent isolated initialization from replacing an existing non-isolated `faro` export
   ([#1846](https://github.com/grafana/faro-web-sdk/issues/1846)).
 - **session:** synchronize volatile sessions between same-origin frames after session rotation

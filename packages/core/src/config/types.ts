@@ -72,7 +72,9 @@ export interface Config<P = APIEvent> {
   preventGlobalExposure: boolean;
 
   /**
-   * The transports to use for sending beacons
+   * The transports to use for sending beacons. With an empty array, Faro keeps
+   * the latest batching.itemLimit signals (default 50) until transports.add()
+   * registers the first transport. Signals produced while paused are dropped.
    */
   transports: Transport[];
 
