@@ -69,6 +69,42 @@ describe('Replay callback and startup safety', () => {
     return events().filter((item) => item.payload.name === 'faro.session_recording.event');
   }
 
+  it.each(['initial', 'rotated'])('retries a failed %s metadata capture once', async (phase) => {
+    if (phase === 'rotated') {
+      start();
+      setSession('B');
+      mockRecord.mockClear();
+    }
+    faro.metas.addCaptureListener!(
+      jest.fn().mockImplementationOnce(() => {
+        throw new Error('capture failed');
+      })
+    );
+    if (phase === 'initial') {
+      start();
+    } else {
+      await Promise.resolve();
+      expect(stop).toHaveBeenCalledTimes(1);
+    }
+
+    expect(mockRecord).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(mockRecord).toHaveBeenCalledTimes(1);
+    expect(events().at(-1)?.meta.session?.id).toBe(phase === 'initial' ? 'A' : 'B');
+  });
+
+  it('stops retrying after a second capture failure', async () => {
+    const capture = jest.fn(() => {
+      throw new Error('capture failed');
+    });
+    faro.metas.addCaptureListener!(capture);
+    start();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(mockRecord).not.toHaveBeenCalled();
+  });
+
   it('pauses despite a capture listener failure and resumes after the listener recovers', () => {
     start({ inactivityThresholdMs: 5_000 });
     const failedCapture = () => {
