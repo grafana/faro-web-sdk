@@ -1,4 +1,4 @@
-import { SamplingDecision } from '@opentelemetry/sdk-trace-web';
+import { SamplingDecision } from '@opentelemetry/sdk-trace';
 
 // eslint-disable-next-line no-restricted-imports -- Session sampling is shared through the private core coordination entry point.
 import { getInternalMetas } from '@grafana/faro-core/internal';
