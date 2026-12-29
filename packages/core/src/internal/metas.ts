@@ -21,6 +21,13 @@ export type SessionMetaUpdate =
 
 /** SDK coordination only; deliberately separate from the public Metas object. */
 export interface InternalMetas {
+  /** Add context to captured sessions without changing shared session state. */
+  captureSession?: (session: MetaSession) => MetaSession;
+  /** The sampling hook stays with the instance while activity tracking can be removed and readded. */
+  sessionSamplingHook?: {
+    filter: (item: TransportItem, capturedSession?: MetaSession) => TransportItem | null;
+    recordActivity?: (sessionId: string) => void;
+  };
   /** Installs the sole interceptor and returns a cleanup function for that interceptor. */
   setInterceptor: (interceptor: TransportInterceptor) => () => void;
   intercept: (item: TransportItem, next: (item: TransportItem) => void) => void;

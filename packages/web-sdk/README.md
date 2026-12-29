@@ -62,6 +62,28 @@ occurred earlier. Errors still count as frustration.
 - page - captures current URL
 - view - the web SDK enforces a `default` value for the view meta
 
+### Distinguish tabs in a persistent session
+
+To group events by the top-level tab or window that produced them, enable `trackTabId`:
+
+```ts
+initializeFaro({
+  // ...
+  sessionTracking: { persistent: true, trackTabId: true },
+});
+```
+
+Group signals by `meta.session.id` and `meta.session.attributes.tab_id`. Replay events carry the same pair
+alongside their existing `recording_id`. Use the replay events in that group to find the recording for a given time.
+The tab ID is available in `beforeSend`. It stays out of the shared session returned by `getSession()`.
+If you already set a `tab_id` attribute, Faro keeps your value.
+
+New windows and duplicates of an active tab get their own IDs. Same-document navigation keeps the ID.
+On `pagehide`, Faro saves the ID and the outgoing history entry ID in `sessionStorage`. On reload, navigation
+or Back/Forward, Faro reuses that handoff only when the Navigation API confirms the outgoing entry.
+A new document starts a fresh ID if storage or that confirmation is unavailable.
+Changing the session ID also starts a new tab ID. Tracking is off by default and skipped in iframes.
+
 ## Transports
 
 - console - logs events to global `console`

@@ -9,6 +9,7 @@ export type PromiseProducer<T> = () => PromiseLike<T>;
 
 export interface PromiseBuffer<T> {
   add(promiseProducer: PromiseProducer<T>): PromiseLike<T>;
+  waitForCapacity?(): Promise<void> | undefined;
 }
 
 export interface BufferItem<T> {
@@ -22,8 +23,14 @@ export function createPromiseBuffer<T>(options: PromiseBufferOptions): PromiseBu
 
   const buffer: Array<BufferItem<T>> = []; // pending, not-yet-started tasks
   let inProgress = 0; // counter for tasks currently in progress
+  let notify: (() => void) | undefined;
+  let available: Promise<void> | undefined;
 
   const work = () => {
+    if (notify && buffer.length + inProgress < size) {
+      notify();
+      notify = available = undefined;
+    }
     // if there's space for a task and buffer is not empty,
     // take one task from buffer and run it
     if (inProgress < concurrency && buffer.length) {
@@ -67,5 +74,13 @@ export function createPromiseBuffer<T>(options: PromiseBufferOptions): PromiseBu
 
   return {
     add,
+    waitForCapacity() {
+      if (buffer.length + inProgress >= size && size > 0) {
+        return (available ??= new Promise<void>((resolve) => {
+          notify = resolve;
+        }));
+      }
+      return undefined;
+    },
   };
 }

@@ -11,6 +11,8 @@ describe('internal metas', () => {
     const { metas } = initializeFaro(mockConfig());
     getInternalMetas(metas);
     const internalKeys: Array<Exclude<keyof InternalMetas, keyof Metas>> = [
+      'captureSession',
+      'sessionSamplingHook',
       'addSessionUpdateListener',
       'removeSessionUpdateListener',
       'notifySessionUpdate',

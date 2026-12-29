@@ -1,5 +1,6 @@
-import { BaseTransport, createPromiseBuffer, isArray, noop, VERSION } from '@grafana/faro-core';
+import { BaseTransport, createPromiseBuffer, noop, VERSION } from '@grafana/faro-core';
 import type { Patterns, PromiseBuffer, TransportItem } from '@grafana/faro-core';
+import { RequestOrder } from '@grafana/faro-core/internal';
 
 import { OtelPayload } from './payload';
 import type { OtelTransportPayload } from './payload';
@@ -16,11 +17,11 @@ export class OtlpHttpTransport extends BaseTransport {
   readonly name = '@grafana/faro-web-sdk:transport-otlp-http';
   readonly version: string = VERSION;
 
-  private readonly promiseBuffer: PromiseBuffer<Response | void>;
+  private readonly promiseBuffer: PromiseBuffer<void>;
+  private readonly requestOrder = new RequestOrder();
   private readonly rateLimitBackoffMs: number;
 
-  private sendingTracesDisabledUntil: Date = new Date();
-  private sendingLogsDisabledUntil: Date = new Date();
+  private readonly disabledUntil = { resourceLogs: new Date(), resourceSpans: new Date() };
 
   constructor(private options: OtlpHttpTransportOptions) {
     super();
@@ -41,95 +42,84 @@ export class OtlpHttpTransport extends BaseTransport {
     return true;
   }
 
-  async send(items: TransportItem[]): Promise<void> {
+  waitForCapacity(): Promise<void> | undefined {
+    return this.promiseBuffer.waitForCapacity?.();
+  }
+
+  async send(items: TransportItem[], batch?: object): Promise<void> {
     const otelPayload = new OtelPayload({
       internalLogger: this.internalLogger,
       customOtlpTransform: this.options.otlpTransform,
     });
 
     items.forEach((item) => otelPayload.addResourceItem(item));
-    await this.sendPayload(otelPayload.getPayload());
+    try {
+      await this.sendPayload(otelPayload.getPayload(), batch);
+    } catch (error) {
+      this.logError(error);
+    }
   }
 
-  private async sendPayload(payload: OtelTransportPayload): Promise<void> {
-    try {
-      const { tracesURL = '', logsURL = '' } = this.options;
+  private sendPayload(payload: OtelTransportPayload, batch?: object): PromiseLike<void> | undefined {
+    const urls = { resourceLogs: this.options.logsURL, resourceSpans: this.options.tracesURL };
+    // A queued transform can still reference caller-owned spans. Freeze the wire body at dispatch.
+    const signals = (['resourceLogs', 'resourceSpans'] as const)
+      .filter((key) => urls[key]?.trim() && payload[key].length > 0 && !this.isInBackoff(key))
+      .map((key) => ({ key, body: JSON.stringify({ [key]: payload[key] }) }));
+    if (!signals.length) {
+      return;
+    }
 
-      for (const [key, value] of Object.entries(payload)) {
-        if (!(isArray(value) && value.length > 0)) {
+    // A group can have logs and spans. Keep its slot until both requests finish.
+    return this.promiseBuffer.add(async () => {
+      for (const { key, body } of signals) {
+        // Another request may have received a 429 while this group waited.
+        if (this.isInBackoff(key)) {
           continue;
         }
-
-        let disabledUntil: Date | undefined;
-        let updateDisabledUntil = (_: Date) => {};
-        let url = '';
-
-        switch (key) {
-          case 'resourceSpans':
-            url = tracesURL;
-            disabledUntil = this.sendingTracesDisabledUntil;
-            updateDisabledUntil = (retryAfterDate: Date) => {
-              this.sendingTracesDisabledUntil = retryAfterDate;
-            };
-            break;
-          case 'resourceLogs':
-            url = logsURL;
-            disabledUntil = this.sendingLogsDisabledUntil;
-            updateDisabledUntil = (retryAfterDate: Date) => {
-              this.sendingLogsDisabledUntil = retryAfterDate;
-            };
-            break;
-        }
-
-        if (disabledUntil && disabledUntil > new Date(Date.now())) {
-          this.logWarn(`Dropping transport item due to too many requests. Backoff until ${disabledUntil}`);
-          return undefined;
-        }
-
-        const body = JSON.stringify({ [key]: value });
 
         const { requestOptions, apiKey } = this.options;
         const { headers = {}, ...restOfRequestOptions } = requestOptions ?? {};
 
-        if (!url) {
-          continue;
-        }
+        const resolvedHeaders = Object.values(headers).some((value) => typeof value === 'function')
+          ? await this.requestOrder.waitForTurn(batch, resolveHeaders(headers))
+          : headers;
 
-        await this.promiseBuffer.add(async () => {
-          const resolvedHeaders: Record<string, string> = {};
-          for (const [key, value] of Object.entries(headers)) {
-            resolvedHeaders[key] = typeof value === 'function' ? await Promise.resolve(value()) : value;
-          }
+        await fetch(urls[key]!, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...resolvedHeaders,
+            ...(apiKey ? { 'x-api-key': apiKey } : {}),
+          },
+          body,
+          keepalive: body.length <= BEACON_BODY_SIZE_LIMIT,
+          ...(restOfRequestOptions ?? {}),
+        })
+          .then((response) => {
+            if (response.status === TOO_MANY_REQUESTS) {
+              this.disabledUntil[key] = this.getRetryAfterDate(response);
+              this.logWarn(`Too many requests, backing off until ${this.disabledUntil[key]}`);
+            }
 
-          return fetch(url, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...resolvedHeaders,
-              ...(apiKey ? { 'x-api-key': apiKey } : {}),
-            },
-            body,
-            keepalive: body.length <= BEACON_BODY_SIZE_LIMIT,
-            ...(restOfRequestOptions ?? {}),
+            // read the body so the connection can be closed
+            response.text().catch(noop);
+            return response;
           })
-            .then((response) => {
-              if (response.status === TOO_MANY_REQUESTS) {
-                updateDisabledUntil(this.getRetryAfterDate(response));
-                this.logWarn(`Too many requests, backing off until ${disabledUntil}`);
-              }
-
-              // read the body so the connection can be closed
-              response.text().catch(noop);
-              return response;
-            })
-            .catch((error) => {
-              this.logError('Failed sending payload to the receiver\n', JSON.parse(body), error);
-            });
-        });
+          .catch((error) => {
+            this.logError('Failed sending payload to the receiver\n', JSON.parse(body), error);
+          });
       }
-    } catch (error) {
-      this.logError(error);
+    });
+  }
+
+  private isInBackoff(key: keyof OtelTransportPayload): boolean {
+    const disabledUntil = this.disabledUntil[key];
+    if (disabledUntil.getTime() > Date.now()) {
+      this.logWarn(`Dropping transport item due to too many requests. Backoff until ${disabledUntil}`);
+      return true;
     }
+    return false;
   }
 
   private getRetryAfterDate(response: Response): Date {
@@ -152,4 +142,12 @@ export class OtlpHttpTransport extends BaseTransport {
 
     return new Date(now + this.rateLimitBackoffMs);
   }
+}
+
+async function resolveHeaders(headers: Record<string, string | (() => string | Promise<string>)>) {
+  const resolved: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    resolved[key] = typeof value === 'function' ? await value() : value;
+  }
+  return resolved;
 }

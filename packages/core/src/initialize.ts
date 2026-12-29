@@ -24,7 +24,7 @@ export function initializeFaro(config: Config): Faro {
 
   // Initializing the APIs
   const metas = initializeMetas(unpatchedConsole, internalLogger, config);
-  const transports = initializeTransports(unpatchedConsole, internalLogger, config, metas);
+  const { transports, stopBatching } = initializeTransports(unpatchedConsole, internalLogger, config, metas);
   const api = initializeAPI(unpatchedConsole, internalLogger, config, metas, transports);
   const instrumentations = initializeInstrumentations(unpatchedConsole, internalLogger, config, metas, transports, api);
   const faro = registerFaro(unpatchedConsole, internalLogger, config, metas, transports, api, instrumentations);
@@ -32,7 +32,7 @@ export function initializeFaro(config: Config): Faro {
   // make sure Faro is initialized before registering default metas, instrumentations, transports etc.
   registerInitialMetas(faro);
   registerInitialTransports(faro);
-  registerInitialInstrumentations(faro);
+  registerInitialInstrumentations(faro, stopBatching);
 
   return faro;
 }

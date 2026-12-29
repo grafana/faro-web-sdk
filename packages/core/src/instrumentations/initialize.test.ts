@@ -1,4 +1,5 @@
 import type { API } from '../api';
+import { initializeFaro } from '../initialize';
 import type { InternalLogger } from '../internalLogger';
 import type { Metas } from '../metas';
 import { mockConfig, mockInternalLogger } from '../testUtils';
@@ -24,6 +25,26 @@ function createInstrumentations(internalLogger: InternalLogger = mockInternalLog
 }
 
 describe('instrumentations', () => {
+  it('unwinds startup in reverse order and preserves the initialization error if cleanup throws', () => {
+    const first = new MockInstrumentation('first');
+    const failing = new MockInstrumentation('failing');
+    const pending = new MockInstrumentation('pending');
+    const destroyed: string[] = [];
+    first.destroy.mockImplementation(() => destroyed.push(first.name));
+    failing.initialize.mockImplementation(() => {
+      throw new Error('init failed');
+    });
+    failing.destroy.mockImplementation(() => {
+      destroyed.push(failing.name);
+      throw new Error('cleanup failed');
+    });
+
+    expect(() => initializeFaro(mockConfig({ instrumentations: [first, failing, pending] }))).toThrow('init failed');
+    expect(destroyed).toEqual(['failing', 'first']);
+    expect(pending.initialize).not.toHaveBeenCalled();
+    expect(pending.destroy).not.toHaveBeenCalled();
+  });
+
   describe('remove', () => {
     it('removes the first instrumentation, calls destroy, and keeps the rest', () => {
       const instrumentationA = new MockInstrumentation('A');

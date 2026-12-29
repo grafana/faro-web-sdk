@@ -1,4 +1,5 @@
-import { captureMetas, type Faro, type TransportBody, TransportItemType } from '@grafana/faro-core';
+import { captureMetas, type Faro, type TransportBody, type TransportItem, TransportItemType } from '@grafana/faro-core';
+import { createTestPromise } from '@grafana/faro-core/src/testUtils';
 
 import { initializeFaro } from '../../initialize';
 import { SessionInstrumentation } from '../../instrumentations/session/instrumentation';
@@ -12,7 +13,7 @@ import {
 
 import { FetchTransport } from './transport';
 
-type CapturedRequest = { header: string | undefined; body: TransportBody };
+type CapturedRequest = { method?: string; header: string | undefined; body: TransportBody };
 
 describe('default Fetch transport session ownership', () => {
   const originalFetch = globalThis.fetch;
@@ -29,6 +30,7 @@ describe('default Fetch transport session ownership', () => {
     invalidateNext = false;
     globalThis.fetch = jest.fn(async (_url, init) => {
       requests.push({
+        method: init!.method,
         header: (init!.headers as Record<string, string>)['x-faro-session-id'],
         body: JSON.parse(init!.body as string),
       });
@@ -80,6 +82,342 @@ describe('default Fetch transport session ownership', () => {
       }))
     );
   }
+
+  describe.each([0, 1])('batched beforeSend edits at sampling rate %i', (samplingRate) => {
+    it.each([
+      { edit: 'private', attribute: 'tab_id' },
+      { edit: 'session_start', attribute: 'tab_id' },
+      { edit: 'private', attribute: 'tab_id', replacement: 'masked' },
+      { edit: 'private', attribute: 'plan' },
+      { edit: 'session_start', attribute: 'plan' },
+    ])('keeps each event under its final session metadata (%o)', async ({ edit, attribute, replacement }) => {
+      const instrumentation = new SessionInstrumentation();
+      const beforeSend = jest.fn((item: TransportItem) => {
+        if (!('name' in item.payload) || item.payload.name !== edit) {
+          return item;
+        }
+        const id = item.meta.session!.id;
+        const session = replacement ? { id, attributes: { tab_id: replacement } } : { id };
+        return { ...item, meta: { ...item.meta, session } };
+      });
+      faro = initializeFaro({
+        url: 'https://collector.test/collect',
+        app: { name: 'batched-edits' },
+        isolate: true,
+        preventGlobalExposure: true,
+        instrumentations: [instrumentation],
+        sessionTracking: {
+          persistent: true,
+          samplingRate,
+          ...(attribute === 'tab_id' ? { trackTabId: true } : { session: { attributes: { plan: 'pro' } } }),
+        },
+        beforeSend,
+      });
+      const { id, attributes } = captureMetas(faro.metas).session!;
+      const value = attributes?.[attribute];
+      expect(id).toBeTruthy();
+      expect(value).toEqual(attribute === 'tab_id' ? expect.any(String) : 'pro');
+      const laterHook = jest.fn((item: TransportItem) => item);
+      faro.transports.addBeforeSendHooks(laterHook);
+      faro.api.pushEvent('private');
+      await jest.advanceTimersByTimeAsync(250);
+      faro.instrumentations.remove(instrumentation);
+
+      expect(beforeSend).toHaveBeenCalledTimes(2);
+      const names = samplingRate ? ['session_start', 'private'] : [];
+      const sessions = names.map((name) => {
+        const finalValue = name === edit ? replacement : value;
+        return finalValue ? { id, attributes: { [attribute]: finalValue } } : { id };
+      });
+      expect(laterHook.mock.calls.map(([item]) => item.meta.session)).toEqual(sessions);
+      expect(
+        requests.map(({ method, header, body }) => ({
+          method,
+          header,
+          session: body.meta.session,
+          events: body.events?.map((event) => event.name),
+        }))
+      ).toEqual(names.map((name, index) => ({ method: 'POST', header: id, session: sessions[index], events: [name] })));
+    });
+  });
+
+  it.each([false, true])(
+    'isolates nested beforeSend edits even when the second event is filtered (%s)',
+    async (drop) => {
+      const email = 'shown@example.test';
+      const snapshot = ({ meta }: TransportItem | TransportBody) => [
+        meta.view?.name,
+        meta.session?.overrides?.geoLocationTrackingEnabled,
+        meta.user?.email,
+      ];
+      const seen: ReturnType<typeof snapshot>[] = [];
+      const later: ReturnType<typeof snapshot>[] = [];
+      faro = initializeFaro({
+        app: { name: 'edits' },
+        url: '/collect',
+        isolate: true,
+        preventGlobalExposure: true,
+        trackGeolocation: true,
+        sessionTracking: { persistent: true, samplingRate: 1 },
+        instrumentations: [new SessionInstrumentation()],
+        beforeSend(item) {
+          if (!item.meta.user) {
+            return item;
+          }
+          const isPublic = item.meta.view?.name === 'B';
+          item.meta.session!.overrides!.geoLocationTrackingEnabled = isPublic;
+          if (isPublic) {
+            item.meta.user.email = email;
+          } else {
+            delete item.meta.user.email;
+          }
+          seen.push(snapshot(item));
+          return drop && isPublic ? null : item;
+        },
+      });
+      await jest.advanceTimersByTimeAsync(250);
+      requests.length = 0;
+      faro.transports.addBeforeSendHooks((item) => {
+        later.push(snapshot(item));
+        return item;
+      });
+      faro.api.setUser({ email });
+      faro.api.setView({ name: 'A' });
+      faro.api.pushEvent('private');
+      faro.api.setView({ name: 'B' });
+      faro.api.pushEvent('public');
+      await jest.advanceTimersByTimeAsync(250);
+
+      expect(seen).toEqual([
+        ['A', false, undefined],
+        ['B', true, email],
+      ]);
+      expect(later).toEqual(drop ? seen.slice(0, 1) : seen);
+      expect(requests.map(({ body }) => snapshot(body))).toEqual(later);
+      expect(requests[0]!.body.meta.user).not.toHaveProperty('email');
+    }
+  );
+
+  it('keeps a later redaction when beforeSend supplies the same user for a filtered event', async () => {
+    const email = 'shown@example.test';
+    const user = { email };
+    faro = initializeFaro({
+      app: { name: 'edits' },
+      url: '/collect',
+      isolate: true,
+      preventGlobalExposure: true,
+      sessionTracking: { persistent: true, samplingRate: 1 },
+      instrumentations: [new SessionInstrumentation()],
+      beforeSend: (item) => ({ ...item, meta: { ...item.meta, user } }),
+    });
+    await jest.advanceTimersByTimeAsync(250);
+    requests.length = 0;
+    faro.transports.addBeforeSendHooks((item) => {
+      if (item.meta.view?.name === 'B') {
+        item.meta.user!.email = email;
+        return null;
+      }
+      delete item.meta.user!.email;
+      return item;
+    });
+    faro.api.setView({ name: 'A' });
+    faro.api.pushEvent('private');
+    faro.api.setView({ name: 'B' });
+    faro.api.pushEvent('public');
+    await jest.advanceTimersByTimeAsync(250);
+
+    expect(events().map(({ name }) => name)).toEqual(['private']);
+    expect(requests[0]!.body.meta.user).not.toHaveProperty('email');
+    expect(user.email).toBe(email);
+  });
+
+  it('isolates later measurement edits from the caller and the next measurement', async () => {
+    await start(true);
+    const values = { duration: 42 };
+    faro.transports.addBeforeSendHooks((item) => {
+      if ('values' in item.payload && item.payload.type === 'private') {
+        item.payload.values['duration'] = 0;
+      }
+      return item;
+    });
+    faro.api.pushMeasurement({ type: 'private', values });
+    faro.api.pushMeasurement({ type: 'public', values });
+    await jest.advanceTimersByTimeAsync(250);
+
+    expect(requests[0]!.body.measurements?.map((measurement) => measurement.values['duration'])).toEqual([0, 42]);
+    expect(values.duration).toBe(42);
+  });
+
+  it('keeps the original event attributes for deduplication across flushes', async () => {
+    await start(true);
+    faro.transports.addBeforeSendHooks((item) => {
+      if ('attributes' in item.payload) {
+        delete item.payload.attributes?.['email'];
+      }
+      return item;
+    });
+    for (let i = 0; i < 2; i++) {
+      faro.api.pushEvent('purchase', { sku: '123', email: 'shown@example.test' });
+      await jest.advanceTimersByTimeAsync(250);
+    }
+    expect(requests.flatMap(({ body }) => body.events?.map((event) => event.attributes))).toEqual([{ sku: '123' }]);
+  });
+
+  it.each(['cycle', 'bigint', 'missing metadata'])(
+    'discards only the affected item when a later hook produces %s',
+    async (kind) => {
+      await start(true);
+      const error = jest.spyOn(faro.internalLogger, 'error').mockImplementation(() => {});
+      const hook = jest.fn((item: TransportItem) => {
+        if ('name' in item.payload && item.payload.name === 'bad') {
+          if (kind === 'missing metadata') {
+            Object.assign(item.meta, { toJSON: () => undefined });
+          } else {
+            Object.assign(item.meta, { invalid: kind === 'cycle' ? item.meta : BigInt(1) });
+          }
+        }
+        return item;
+      });
+      faro.transports.addBeforeSendHooks(hook);
+      for (const name of ['A', 'bad', 'B']) {
+        faro.api.setView({ name });
+        faro.api.pushEvent(name);
+      }
+      await jest.advanceTimersByTimeAsync(250);
+      expect(events().map(({ name }) => name)).toEqual(['A', 'B']);
+      faro.api.pushEvent('C');
+      await jest.advanceTimersByTimeAsync(250);
+      expect(events().map(({ name }) => name)).toEqual(['A', 'B', 'C']);
+      expect(hook).toHaveBeenCalledTimes(4);
+      expect(error).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([3, 30])(
+    'delivers every adjacent group in order with a partially occupied %i-slot queue',
+    async (bufferSize) => {
+      const header = createTestPromise<string>();
+      const token = jest.fn().mockReturnValueOnce(header.promise).mockReturnValue('ready');
+      const transport = new FetchTransport({
+        url: '/collect',
+        bufferSize,
+        concurrency: bufferSize,
+        requestOptions: { headers: { token } },
+      });
+      faro = initializeFaro({
+        app: { name: 'batch' },
+        transports: [transport],
+        instrumentations: [],
+        isolate: true,
+        preventGlobalExposure: true,
+      });
+      const held = createTestPromise<void>();
+      const pending = transport.promiseBuffer.add(() => held.promise);
+      const responses = createTestPromise<void>();
+      const record = globalThis.fetch;
+      globalThis.fetch = async (...args) => {
+        const response = record(...args);
+        await responses.promise;
+        return response;
+      };
+      const expected = Array.from({ length: 50 }, (_, i) => [`event-${i}`, i % 2 ? 'B' : 'A'] as const);
+      for (const [name, view] of expected) {
+        faro.api.setView({ name: view });
+        faro.api.pushEvent(name);
+      }
+      await jest.advanceTimersByTimeAsync(0);
+      expect(token).toHaveBeenCalledTimes(bufferSize - 1);
+      expect(requests).toHaveLength(0);
+      header.resolve('first');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(requests).toHaveLength(bufferSize - 1);
+      held.resolve();
+      await pending;
+      await jest.advanceTimersByTimeAsync(0);
+      expect(requests).toHaveLength(bufferSize);
+      responses.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(requests.map(({ body }) => [body.events![0]!.name, body.meta.view!.name])).toEqual(expected);
+    }
+  );
+
+  describe.each([3, 30])('wrapped Fetch buffer with %i slots', (bufferSize) => {
+    it.each(['in-place', 'async', 'async with direct work'])(
+      'bounds pending forwards for %s wrappers',
+      async (mode) => {
+        const transport = new FetchTransport({
+          url: '/collect',
+          ...(bufferSize === 3 ? { bufferSize, concurrency: 1 } : {}),
+        });
+        const original = transport.promiseBuffer;
+        const add = original.add;
+        if (mode === 'in-place') {
+          original.add = (producer) => add(() => producer());
+        } else {
+          transport.promiseBuffer = {
+            add: async (producer) => {
+              await Promise.resolve();
+              return original.add(async () => producer());
+            },
+          };
+        }
+        const held = createTestPromise<void>();
+        const direct = mode === 'async with direct work' ? transport.promiseBuffer.add(() => held.promise) : undefined;
+        const forwarded = jest.spyOn(transport.promiseBuffer, 'add');
+        faro = initializeFaro({
+          app: { name: 'batch' },
+          transports: [transport],
+          instrumentations: [],
+          isolate: true,
+          preventGlobalExposure: true,
+        });
+        const error = jest.spyOn(faro.internalLogger, 'error').mockImplementation(() => {});
+        const responses = createTestPromise<void>();
+        const record = globalThis.fetch;
+        globalThis.fetch = async (...args) => {
+          await responses.promise;
+          return record(...args);
+        };
+        const expected = Array.from({ length: 50 }, (_, i) => [`event-${i}`, i % 2 ? 'B' : 'A'] as const);
+        for (const [name, view] of expected) {
+          faro.api.setView({ name: view });
+          faro.api.pushEvent(name);
+        }
+        await jest.advanceTimersByTimeAsync(0);
+        expect(forwarded).toHaveBeenCalledTimes(bufferSize);
+        held.resolve();
+        await direct;
+        responses.resolve();
+        await jest.advanceTimersByTimeAsync(0);
+        expect(forwarded).toHaveBeenCalledTimes(50);
+        expect(requests.map(({ body }) => [body.events![0]!.name, body.meta.view!.name])).toEqual(expected);
+        expect(error).not.toHaveBeenCalled();
+      }
+    );
+  });
+
+  it('uses the final session ID for each request header and keeps adjacent matches together', async () => {
+    await start(true);
+    const id = faro.api.getSession()!.id;
+    faro.transports.addBeforeSendHooks((item) => {
+      if ('name' in item.payload && item.payload.name.startsWith('private')) {
+        item.meta.session = { id: 'masked' };
+      }
+      return item;
+    });
+    for (const name of ['first', 'private-1', 'private-2', 'last']) {
+      faro.api.pushEvent(name);
+    }
+    await jest.advanceTimersByTimeAsync(250);
+
+    expect(requests).toHaveLength(3);
+    expect(events()).toEqual([
+      { name: 'first', payloadSession: id, headerSession: id },
+      { name: 'private-1', payloadSession: 'masked', headerSession: 'masked' },
+      { name: 'private-2', payloadSession: 'masked', headerSession: 'masked' },
+      { name: 'last', payloadSession: id, headerSession: id },
+    ]);
+  });
 
   it.each([true, false])(
     'ordinary delivery and collector invalidation still work, persistent=%s',

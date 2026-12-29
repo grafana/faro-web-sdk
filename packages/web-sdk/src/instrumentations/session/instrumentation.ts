@@ -6,8 +6,8 @@ import {
   EVENT_SESSION_START,
   VERSION,
 } from '@grafana/faro-core';
-import type { BeforeSendHook, Config, Meta, MetaSession } from '@grafana/faro-core';
-import { getInternalMetas } from '@grafana/faro-core/internal';
+import type { Config, Meta, MetaSession, Transports } from '@grafana/faro-core';
+import { getInternalMetas, type InternalMetas } from '@grafana/faro-core/internal';
 
 import type { TransportItem } from '../..';
 
@@ -17,6 +17,7 @@ import { type FaroUserSession, getSessionManagerByConfig } from './sessionManage
 import { PersistentSessionsManager } from './sessionManager/PersistentSessionsManager';
 import { createUserSessionObject, isUserSessionValid } from './sessionManager/sessionManagerUtils';
 import type { SessionManager } from './sessionManager/types';
+import { trackTabId } from './tabTracker';
 
 type LifecycleType = typeof EVENT_SESSION_RESUME | typeof EVENT_SESSION_START;
 
@@ -31,10 +32,11 @@ export class SessionInstrumentation extends BaseInstrumentation {
   // Reads the session manager's adoption flag (set once the manager exists).
   private isAdoptingSession: () => boolean = () => false;
   private captureListener: (() => void) | undefined;
-  private beforeSendHook: BeforeSendHook | undefined;
+  private stopRecordingActivity?: () => void;
   private sessionStartListener: ((meta: Meta) => void) | undefined;
   private prerenderSession: PrerenderSession | undefined;
   private removeLegacySampling: (() => void) | undefined;
+  private stopTrackingTab?: () => void;
 
   private sendSessionStartEvent(meta: Meta): void {
     const session = meta.session;
@@ -180,29 +182,40 @@ export class SessionInstrumentation extends BaseInstrumentation {
     return { initialSession, lifecycleType };
   }
 
-  private registerBeforeSendHook(recordActivity: (sessionId: string) => void) {
-    this.beforeSendHook = (item) => {
-      // config.beforeSend runs before this hook. Keep session activity recording.
-      const sessionId = item.meta.session?.id;
-      if (sessionId && !this.transports.isPaused()) {
-        recordActivity(sessionId);
+  private static installSamplingHook(transports: Transports) {
+    const filter = (item: TransportItem, capturedSession?: MetaSession) => {
+      // Queued items and the current session can outlive the instrumentation.
+      // After removal, only handle items that already carry a sampling decision.
+      const session = item.meta.session;
+      const sampled = capturedSession?.attributes?.['isSampled'] ?? session?.attributes?.['isSampled'];
+      if (!state.recordActivity && sampled === undefined) {
+        return item;
       }
-      const attributes = item.meta.session?.attributes;
-      if (attributes?.['isSampled'] !== 'true') {
+
+      // config.beforeSend runs before this hook. Keep session activity recording.
+      if (session?.id && !transports.isPaused()) {
+        state.recordActivity?.(session.id);
+      }
+      if (sampled !== 'true') {
         return null;
       }
 
-      // Later hooks can mutate nested metadata without changing the SDK's live values.
-      const copy: TransportItem = JSON.parse(JSON.stringify(item));
-      const copiedAttributes = copy.meta.session?.attributes;
-      delete copiedAttributes?.['isSampled'];
-      if (Object.keys(copiedAttributes ?? {}).length === 0) {
-        delete copy.meta.session?.attributes;
+      // The hook chain owns its metadata. A hook can also return a replacement
+      // session, so strip the internal flag without changing the hook's object.
+      if (!session?.attributes) {
+        return item;
       }
-
-      return copy;
+      const attributes = { ...session.attributes };
+      delete attributes['isSampled'];
+      const filtered: MetaSession = { ...session, attributes };
+      if (Object.keys(attributes).length === 0) {
+        delete filtered.attributes;
+      }
+      return { ...item, meta: { ...item.meta, session: filtered } };
     };
-    this.transports?.addBeforeSendHooks(this.beforeSendHook);
+    const state: NonNullable<InternalMetas['sessionSamplingHook']> = { filter };
+    transports.addBeforeSendHooks(filter);
+    return state;
   }
 
   initialize(): void {
@@ -230,7 +243,12 @@ export class SessionInstrumentation extends BaseInstrumentation {
       const sessionManager = new SessionManager(this);
       this.removeLegacySampling = registerLegacySampling(this);
       this.isAdoptingSession = sessionManager.isAdopting;
-      this.registerBeforeSendHook(sessionManager.recordActivity);
+      const internal = getInternalMetas(this.metas);
+      internal.sessionSamplingHook ??= SessionInstrumentation.installSamplingHook(this.transports);
+      internal.sessionSamplingHook.recordActivity = sessionManager.recordActivity;
+      this.stopRecordingActivity = () => {
+        delete internal.sessionSamplingHook?.recordActivity;
+      };
 
       const { initialSession, lifecycleType } = this.createInitialSession(
         SessionManager,
@@ -238,11 +256,13 @@ export class SessionInstrumentation extends BaseInstrumentation {
         pendingChanges
       );
 
-      getInternalMetas(this.metas).notifySessionCreated(
-        initialSession,
-        lifecycleType === EVENT_SESSION_RESUME ? 'resume' : 'start'
-      );
+      internal.notifySessionCreated(initialSession, lifecycleType === EVENT_SESSION_RESUME ? 'resume' : 'start');
       SessionManager.storeUserSession(initialSession);
+
+      // Read and sample the session before consuming a tab handoff or installing listeners.
+      if (sessionTrackingConfig.persistent && sessionTrackingConfig.trackTabId && window === window.top) {
+        this.stopTrackingTab = trackTabId(this.config, internal);
+      }
 
       const initialSessionMeta = initialSession.sessionMeta;
 
@@ -269,6 +289,8 @@ export class SessionInstrumentation extends BaseInstrumentation {
   }
 
   destroy(): void {
+    this.stopTrackingTab?.();
+    this.stopTrackingTab = undefined;
     this.removeLegacySampling?.();
     this.removeLegacySampling = undefined;
     // Keep pending API writes if this instance is readded before they are applied.
@@ -277,10 +299,8 @@ export class SessionInstrumentation extends BaseInstrumentation {
       this.metas.removeCaptureListener?.(this.captureListener);
       this.captureListener = undefined;
     }
-    if (this.beforeSendHook) {
-      this.transports.removeBeforeSendHooks(this.beforeSendHook);
-      this.beforeSendHook = undefined;
-    }
+    this.stopRecordingActivity?.();
+    this.stopRecordingActivity = undefined;
     if (this.sessionStartListener) {
       this.metas.removeListener(this.sessionStartListener);
       this.sessionStartListener = undefined;

@@ -73,8 +73,19 @@ export class ReliableDeliveryQueue {
   private redeliveryTimer?: ReturnType<typeof setTimeout>;
   private waitingTimer?: ReturnType<typeof setTimeout>;
   private unloading = false;
+  private notify?: () => void;
+  private available?: Promise<void>;
 
   constructor(private readonly options: DeliveryQueueOptions) {}
+
+  waitForCapacity(): Promise<void> | undefined {
+    if (this.admitted >= this.options.bufferSize && this.options.bufferSize > 0) {
+      return (this.available ??= new Promise<void>((resolve) => {
+        this.notify = resolve;
+      }));
+    }
+    return undefined;
+  }
 
   reserve(): DeliveryReservation | undefined {
     if (this.admitted >= this.options.bufferSize) {
@@ -91,6 +102,8 @@ export class ReliableDeliveryQueue {
       }
       released = true;
       this.admitted--;
+      this.notify?.();
+      this.notify = this.available = undefined;
     };
 
     return {

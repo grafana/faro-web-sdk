@@ -113,6 +113,11 @@ export interface Config<P = APIEvent> {
      */
     persistent?: boolean;
     /**
+     * Include a tab identifier in outgoing session attributes for persistent
+     * sessions in top-level windows. Disabled by default.
+     */
+    trackTabId?: boolean;
+    /**
      * Session metadata object to be used when initializing session tracking
      */
     session?: MetaSession;

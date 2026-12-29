@@ -1,4 +1,5 @@
 import type { Config } from '../config';
+import { getInternalMetas } from '../internal';
 import type { InternalLogger } from '../internalLogger';
 import type { UnpatchedConsole } from '../unpatchedConsole';
 import { isFunction } from '../utils';
@@ -73,6 +74,9 @@ export function initializeMetas(
         listener?.();
       }
       const value = markMetaCaptured(getValue());
+      if (value.session && internal.captureSession) {
+        value.session = internal.captureSession(value.session);
+      }
       callback?.();
       return value;
     } finally {
@@ -82,7 +86,7 @@ export function initializeMetas(
     }
   };
 
-  return {
+  const metas: Metas = {
     add,
     remove,
     addListener,
@@ -98,4 +102,6 @@ export function initializeMetas(
       return getValue();
     },
   };
+  const internal = getInternalMetas(metas);
+  return metas;
 }
