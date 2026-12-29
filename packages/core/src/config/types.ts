@@ -113,6 +113,11 @@ export interface Config<P = APIEvent> {
      */
     persistent?: boolean;
     /**
+     * Use a distinct name per same-origin app to keep their stored sessions separate.
+     * Leading and trailing whitespace is trimmed. Empty or whitespace-only names use the default key.
+     */
+    storageNamespace?: string;
+    /**
      * Session metadata object to be used when initializing session tracking
      */
     session?: MetaSession;

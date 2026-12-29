@@ -5,7 +5,12 @@ import { getInternalMetas } from '@grafana/faro-core/internal';
 import { isLocalStorageAvailable, isSessionStorageAvailable } from '../../../utils';
 
 import { SESSION_EXPIRATION_TIME, SESSION_INACTIVITY_TIME } from './sessionConstants';
+import type { SessionStorage } from './sessionStorage';
 import type { FaroUserSession, SessionContext } from './types';
+
+// Transports share metas with their owning instrumentation, but have no session API of their own.
+export const sessionContexts: WeakMap<SessionContext['metas'], { owner: SessionContext; storage: SessionStorage }> =
+  new WeakMap();
 
 type CreateUserSessionObjectParams = {
   sessionId?: string;

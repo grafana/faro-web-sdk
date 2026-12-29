@@ -52,7 +52,7 @@ describe('default Fetch transport session ownership', () => {
     window.sessionStorage.clear();
   });
 
-  async function start(persistent: boolean, enabled = true, batched = true) {
+  async function start(persistent: boolean, enabled = true, batched = true, storageNamespace?: string) {
     faro = initializeFaro({
       url: 'https://collector.test/collect',
       app: { name: 'legacy-compat' },
@@ -60,7 +60,7 @@ describe('default Fetch transport session ownership', () => {
       preventGlobalExposure: true,
       instrumentations: [new SessionInstrumentation()],
       batching: { enabled: batched },
-      sessionTracking: { enabled, persistent, samplingRate: 1 },
+      sessionTracking: { enabled, persistent, samplingRate: 1, storageNamespace },
     });
     expect(faro.transports.transports[0]).toBeInstanceOf(FetchTransport);
     await jest.advanceTimersByTimeAsync(2000);
@@ -103,6 +103,35 @@ describe('default Fetch transport session ownership', () => {
       expect(JSON.parse(storage(persistent).getItem(STORAGE_KEY)!).sessionId).toBe(faro.api.getSession()?.id);
     }
   );
+
+  it.each([true, false])('rotates only the invalidated namespace, persistent=%s', async (persistent) => {
+    await start(persistent, true, true, 'shop');
+    const shop = faro;
+    const previous = shop.api.getSession()?.id;
+    try {
+      await start(persistent);
+      const other = faro.api.getSession()?.id;
+      invalidateNext = true;
+      shop.api.pushEvent('collector-invalidates');
+      await jest.advanceTimersByTimeAsync(500);
+      expect(shop.api.getSession()?.id).not.toBe(previous);
+      expect(faro.api.getSession()?.id).toBe(other);
+      expect(JSON.parse(storage(persistent).getItem(STORAGE_KEY)!).sessionId).toBe(other);
+    } finally {
+      shop.pause();
+    }
+  });
+
+  it('ignores invalidation after the owning session instrumentation is removed', async () => {
+    await start(true, true, true, 'shop');
+    const previous = faro.api.getSession()?.id;
+    invalidateNext = true;
+    faro.api.pushEvent('queued-before-removal');
+    faro.instrumentations.instrumentations.forEach((instrumentation) => instrumentation.destroy?.());
+    await jest.advanceTimersByTimeAsync(500);
+    expect(events()).toContainEqual(expect.objectContaining({ name: 'queued-before-removal' }));
+    expect(faro.api.getSession()?.id).toBe(previous);
+  });
 
   it('delivery still works with session tracking disabled', async () => {
     await start(false, false);
@@ -242,5 +271,87 @@ describe('default Fetch transport session ownership', () => {
     faro.unpause();
     await jest.advanceTimersByTimeAsync(250);
     expect(events().some((event) => event.name === 'paused-during-capture')).toBe(false);
+  });
+
+  it.each([true, false])(
+    'keeps the original storage binding after config changes, persistent=%s',
+    async (persistent) => {
+      await start(persistent, true, true, 'shop');
+      const shop = faro;
+      const previous = shop.api.getSession()?.id;
+      try {
+        await start(persistent, true, true, 'account');
+        const accountId = faro.api.getSession()?.id;
+        shop.config.sessionTracking!.storageNamespace = 'account';
+        invalidateNext = true;
+        shop.api.pushEvent('collector-invalidates');
+        await jest.advanceTimersByTimeAsync(500);
+        const rotated = shop.api.getSession()?.id;
+        expect(rotated).not.toBe(previous);
+        expect(JSON.parse(storage(persistent).getItem(`${STORAGE_KEY}.shop`)!).sessionId).toBe(rotated);
+        expect(JSON.parse(storage(persistent).getItem(`${STORAGE_KEY}.account`)!).sessionId).toBe(accountId);
+        expect(faro.api.getSession()?.id).toBe(accountId);
+      } finally {
+        shop.pause();
+      }
+    }
+  );
+
+  it('ignores isolated invalidation without a session owner', async () => {
+    let sequence = 0;
+    const shop = initializeFaro({
+      url: 'https://collector.test/shop',
+      app: { name: 'global-shop' },
+      isolate: false,
+      preventGlobalExposure: true,
+      instrumentations: [new SessionInstrumentation()],
+      sessionTracking: { persistent: true, storageNamespace: 'shop', generateSessionId: () => `shop-${++sequence}` },
+    });
+    try {
+      for (const storageNamespace of [undefined, '']) {
+        for (const missing of [false, true]) {
+          window.sessionStorage.clear();
+          const instrumentation = new SessionInstrumentation();
+          faro = initializeFaro({
+            url: 'https://collector.test/default',
+            app: { name: 'default' },
+            isolate: true,
+            preventGlobalExposure: true,
+            batching: { enabled: true },
+            instrumentations: missing ? [] : [instrumentation],
+            sessionTracking: { persistent: false, storageNamespace, generateSessionId: () => 'def-1' },
+          });
+          if (missing) {
+            faro.api.setSession({ id: 'def-1' });
+            window.sessionStorage.setItem(
+              STORAGE_KEY,
+              JSON.stringify({ sessionId: 'def-1', started: Date.now(), lastActivity: Date.now() })
+            );
+          }
+          await jest.advanceTimersByTimeAsync(2000);
+          invalidateNext = true;
+          requests.length = 0;
+          faro.api.pushEvent('isolated-invalid');
+          if (!missing) {
+            instrumentation.destroy();
+          }
+          await jest.advanceTimersByTimeAsync(500);
+          expect(events()).toContainEqual(
+            expect.objectContaining({ name: 'isolated-invalid', headerSession: 'def-1' })
+          );
+          expect(invalidateNext).toBe(false);
+          expect({
+            shopId: shop.api.getSession()?.id,
+            shopStored: JSON.parse(window.localStorage.getItem(`${STORAGE_KEY}.shop`)!).sessionId,
+            defId: faro.api.getSession()?.id,
+            defStored: JSON.parse(window.sessionStorage.getItem(STORAGE_KEY)!).sessionId,
+          }).toEqual({ shopId: 'shop-1', shopStored: 'shop-1', defId: 'def-1', defStored: 'def-1' });
+          faro.pause();
+        }
+      }
+    } finally {
+      shop.pause();
+      shop.instrumentations.instrumentations.forEach((item) => item.destroy?.());
+    }
   });
 });

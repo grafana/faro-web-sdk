@@ -42,6 +42,38 @@ describe('session ownership with isolated SDK instances', () => {
   });
 
   describe.each([false, true])('persistent=%s', (persistent) => {
+    it('keeps same-origin apps in separate session namespaces', () => {
+      prerendering = false;
+      function start(name: string, storageNamespace?: string) {
+        const sessionTracking = { persistent, storageNamespace, generateSessionId: () => name };
+        const instance = initializeFaro({
+          app: { name },
+          isolate: true,
+          preventGlobalExposure: true,
+          transports: [new MockTransport()],
+          instrumentations: [new SessionInstrumentation()],
+          sessionTracking,
+        });
+        instances.push(instance);
+        return instance;
+      }
+
+      const original = start('original');
+      const shop = start('shop', 'shop');
+      const account = start('account', 'account');
+      expect(shop.api.getSession()?.id).toBe('shop');
+      expect(account.api.getSession()?.id).toBe('account');
+
+      shop.api.setSession({ id: 'replacement' });
+      account.api.pushEvent('checkout');
+      expect(account.api.getSession()?.id).toBe('account');
+      expect(start('returning', 'shop').api.getSession()?.id).toBe('replacement');
+      expect(start('padded', ' shop ').api.getSession()?.id).toBe('replacement');
+      expect(start('empty', '').api.getSession()?.id).toBe(original.api.getSession()?.id);
+      expect(start('spaces', '   ').api.getSession()?.id).toBe(original.api.getSession()?.id);
+      expect(start('default').api.getSession()?.id).toBe(original.api.getSession()?.id);
+    });
+
     it('activates two isolated instances with their own storage and sampling settings', () => {
       prerendering = true;
       const transportA = new MockTransport();
