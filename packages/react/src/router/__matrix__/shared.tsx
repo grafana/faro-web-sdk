@@ -80,6 +80,42 @@ export function runRouterMatrixSuite(version: string, deps: RouterMatrixDeps): v
         expect(getRouteFromLocation(routes, loc('/users/42'))).toBe('/users/:id');
       });
 
+      it('joins a root layout and relative child with one slash', () => {
+        const routes = [{ path: '/', children: [{ path: 'users/:id' }] }];
+
+        expect(getRouteFromLocation(routes, loc('/users/42'))).toBe('/users/:id');
+      });
+
+      it('keeps the pattern for encoded parameters', () => {
+        expect(getRouteFromLocation([{ path: '/users/:id' }], loc('/users/a%20b'))).toBe('/users/:id');
+      });
+
+      it('uses an absolute child pattern once through pathless and index routes', () => {
+        const routes = [
+          { path: '/users', children: [{ children: [{ path: '/users/:id', children: [{ index: true as const }] }] }] },
+        ];
+
+        expect(getRouteFromLocation(routes, loc('/users/42'))).toBe('/users/:id');
+      });
+
+      it('keeps the pattern of an index route with an absolute path', () => {
+        const routes = [{ index: true as const, path: '/items/:id' }];
+
+        expect(getRouteFromLocation(routes, loc('/app/items/123'), '/app')).toBe('/items/:id');
+      });
+
+      it('joins a relative index path to its parent pattern', () => {
+        const routes = [{ path: '/books', children: [{ index: true as const, path: ':id' }] }];
+
+        expect(getRouteFromLocation(routes, loc('/app/books/42'), '/app')).toBe('/books/:id');
+      });
+
+      it('keeps the parent pattern when a splat matches multiple segments', () => {
+        const routes = [{ path: 'projects/:id', children: [{ path: 'files/*' }] }];
+
+        expect(getRouteFromLocation(routes, loc('/projects/42/files/a/b'))).toBe('/projects/:id/files/*');
+      });
+
       it('falls back to the raw pathname when nothing matches', () => {
         const routes = createRoutesFromChildren(<Route path="/users/:id" element={<i />} />);
 
@@ -155,6 +191,24 @@ export function runRouterMatrixSuite(version: string, deps: RouterMatrixDeps): v
     });
 
     describe('withFaroRouterInstrumentation (data router)', () => {
+      it('omits the basename from route patterns on history navigation', async () => {
+        initializeReactRouterV6DataRouterInstrumentation({ matchRoutes });
+
+        const router = createMemoryRouter([{ path: '/users/:id' }, { path: '/teams/:id' }], {
+          basename: '/app',
+          initialEntries: ['/app/users/42', '/app/teams/7'],
+        });
+        withFaroRouterInstrumentation(router);
+
+        await router.navigate(-1);
+        await router.navigate(1);
+
+        expect(faro.routeChanges().at(-1)?.attributes).toMatchObject({
+          fromRoute: '/users/:id',
+          toRoute: '/teams/:id',
+        });
+      });
+
       it('emits a route_change with the route pattern on navigation', async () => {
         initializeReactRouterV6DataRouterInstrumentation({ matchRoutes });
 

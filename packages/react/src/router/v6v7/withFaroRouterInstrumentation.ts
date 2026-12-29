@@ -14,6 +14,7 @@ interface RouterState {
 }
 
 interface Router {
+  basename?: string;
   state: RouterState;
   routes: RouteObjectV6DataRouter[];
   subscribe(fn: (state: RouterState) => void): () => void;
@@ -31,7 +32,7 @@ export function withFaroRouterInstrumentation<R extends Router = Router>(router:
     const routes = router.routes;
 
     if (isInitialized && (navigationType === NavigationType.Push || navigationType === NavigationType.Pop)) {
-      const route = getRouteFromLocation(routes, location);
+      const route = getRouteFromLocation(routes, location, router.basename);
       const url = globalObject.location?.href;
 
       api.pushEvent(EVENT_ROUTE_CHANGE, {

@@ -16,6 +16,8 @@
 
 ### Bug Fixes
 
+- **react:** preserve route patterns for root layouts, basenames and encoded parameters in route change events
+  ([#2440](https://github.com/grafana/faro-web-sdk/issues/2440)).
 - **core:** prevent isolated initialization from replacing an existing non-isolated `faro` export
   ([#1846](https://github.com/grafana/faro-web-sdk/issues/1846)).
 - **session:** synchronize volatile sessions between same-origin frames after session rotation

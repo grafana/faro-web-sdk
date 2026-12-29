@@ -3,47 +3,26 @@ import type { ReactRouterLocation } from '../types';
 import { matchRoutes } from './routerDependencies';
 import type { ReactRouterV6RouteObject } from './types';
 
-export function getNumberOfUrlSegments(url: string): number {
-  return url.split(/\\?\//).filter((currentSegment) => currentSegment.length > 0 && currentSegment !== ',').length;
-}
-
-export function getRouteFromLocation(routes: ReactRouterV6RouteObject[], location: ReactRouterLocation): string {
+export function getRouteFromLocation(
+  routes: ReactRouterV6RouteObject[],
+  location: ReactRouterLocation,
+  basename?: string
+): string {
   if (!routes || routes.length === 0) {
     return location.pathname;
   }
 
-  const matchedRoutes = matchRoutes(routes, location);
+  const matchedRoutes = matchRoutes(routes, location, basename);
+  let pattern = '';
 
-  let pathBuilder = '';
-
-  if (matchedRoutes) {
-    for (let x = 0; x < matchedRoutes.length; x++) {
-      const branch = matchedRoutes[x]!;
-      const route = branch.route;
-
-      if (route) {
-        if (route.index) {
-          return branch.pathname;
-        }
-
-        let path = route.path;
-
-        if (path) {
-          path = path.startsWith('/') ? path : `/${path}`;
-
-          pathBuilder += path;
-
-          if (branch.pathname === location.pathname) {
-            if (getNumberOfUrlSegments(pathBuilder) !== getNumberOfUrlSegments(branch.pathname)) {
-              return path;
-            }
-
-            return pathBuilder;
-          }
-        }
-      }
+  for (const { route } of matchedRoutes ?? []) {
+    const path = route.path;
+    if (!path) {
+      continue;
     }
+
+    pattern = path.startsWith('/') ? path : `${pattern.replace(/\/+$/, '')}/${path}`;
   }
 
-  return location.pathname;
+  return pattern || location.pathname;
 }
