@@ -17,6 +17,28 @@ describe('json', () => {
     expect(stringifyExternalJson(obj)).toBe('{"a":1,"circular":null}');
   });
 
+  it('keeps shared references that are not circular', () => {
+    const address = { city: 'Oslo' };
+    const obj = { billing: address, shipping: address };
+
+    expect(stringifyExternalJson(obj)).toBe('{"billing":{"city":"Oslo"},"shipping":{"city":"Oslo"}}');
+  });
+
+  it('replaces a circular reference nested below the root with null value', () => {
+    const obj: { child?: { parent?: unknown } } = {};
+    obj.child = { parent: obj };
+
+    expect(stringifyExternalJson(obj)).toBe('{"child":{"parent":null}}');
+  });
+
+  it('can be reused for more than one value', () => {
+    const replacer = getCircularDependencyReplacer();
+    const obj = { a: 1 };
+
+    expect(JSON.stringify(obj, replacer)).toBe('{"a":1}');
+    expect(JSON.stringify(obj, replacer)).toBe('{"a":1}');
+  });
+
   it('stringifyObjectValues function stringifies object values', () => {
     const obj = { a: 1, b: { c: 2 }, d: 'foo', e: true, f: [true, 'a', 1], g: null };
 

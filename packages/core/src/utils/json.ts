@@ -1,14 +1,21 @@
 import { isObject } from './is';
 
 export function getCircularDependencyReplacer() {
-  const valueSeen = new WeakSet();
-  return function (_key: string | Symbol, value: unknown): unknown {
-    if (isObject(value) && value !== null) {
-      if (valueSeen.has(value)) {
-        return null;
-      }
-      valueSeen.add(value);
+  const ancestors: object[] = [];
+  return function (this: unknown, _key: string | Symbol, value: unknown): unknown {
+    if (!isObject(value) || value === null) {
+      return value;
     }
+
+    while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
+      ancestors.pop();
+    }
+
+    if (ancestors.includes(value)) {
+      return null;
+    }
+
+    ancestors.push(value);
     return value;
   };
 }
