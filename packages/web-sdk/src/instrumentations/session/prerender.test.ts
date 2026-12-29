@@ -172,6 +172,34 @@ describe('prerendered sessions', () => {
           expect(faro.api.getSession()?.id).toBe('replacement');
         }
       });
+      it('keeps payload and option overrides together', () => {
+        prerendering = isPrerendering;
+        start({sessionTracking: {persistent, samplingRate: 1}});
+        faro.api.setSession(
+          {overrides: {geoLocationTrackingEnabled: true}},
+          {overrides: {serviceName: 'checkout'}}
+        );
+        prerendering = false;
+        document.dispatchEvent(new Event('prerenderingchange'));
+
+        expect(faro.api.getSession()?.overrides).toEqual({
+          serviceName: 'checkout',
+          geoLocationTrackingEnabled: true,
+        });
+      });
+
+      it('lets option overrides win over payload overrides for the same key', () => {
+        prerendering = isPrerendering;
+        start({sessionTracking: {persistent, samplingRate: 1}});
+        faro.api.setSession(
+          {overrides: {serviceName: 'payload-app'}},
+          {overrides: {serviceName: 'option-app'}}
+        );
+        prerendering = false;
+        document.dispatchEvent(new Event('prerenderingchange'));
+
+        expect(faro.api.getSession()?.overrides).toEqual({serviceName: 'option-app'});
+      });
     });
 
     it.each(['setSession', 'setView', 'sessionPayload'] as const)(
@@ -305,6 +333,30 @@ describe('prerendered sessions', () => {
       overrides: { serviceName: 'manual-service' },
     });
     expect(events().map((item) => item.payload.name)).toEqual(['session_start']);
+  });
+
+  it('keeps payload overrides when option overrides are also provided', () => {
+    start();
+    faro.api.setSession(
+      { overrides: { geoLocationTrackingEnabled: true } },
+      { overrides: { serviceName: 'checkout' } }
+    );
+    activate();
+    jest.advanceTimersByTime(2000);
+
+    expect(faro.api.getSession()?.overrides).toEqual({
+      geoLocationTrackingEnabled: true,
+      serviceName: 'checkout',
+    });
+  });
+
+  it('lets option overrides replace the same key from the payload', () => {
+    start();
+    faro.api.setSession({ overrides: { serviceName: 'from-payload' } }, { overrides: { serviceName: 'from-options' } });
+    activate();
+    jest.advanceTimersByTime(2000);
+
+    expect(faro.api.getSession()?.overrides).toEqual({ serviceName: 'from-options' });
   });
 
   it('does not queue speculative signals even with an explicitly sampled session', () => {
