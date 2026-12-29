@@ -485,6 +485,84 @@ describe('reliable FetchTransport', () => {
     );
   });
 
+  describe('concurrency during page hide', () => {
+    let resolvers: Array<(response: TestResponse) => void>;
+    let sends: Array<Promise<void>>;
+
+    beforeEach(() => {
+      resolvers = [];
+      sends = [];
+      fetchMock.mockImplementation(
+        () =>
+          new Promise<TestResponse>((resolve) => {
+            resolvers.push(resolve);
+          })
+      );
+    });
+
+    // Settle every request so the module-level keepalive budget is released for later tests.
+    afterEach(async () => {
+      while (resolvers.length > 0) {
+        resolvers.splice(0).forEach((resolve) => resolve(response(202)));
+        await jest.advanceTimersByTimeAsync(0);
+      }
+      await Promise.all(sends);
+    });
+
+    it('starts batches queued behind the concurrency limit on page hide', async () => {
+      const { transport } = createTransport({ concurrency: 1 });
+      sends.push(transport.send([item]), transport.send([item]));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      window.dispatchEvent(new Event('pagehide'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[1]![1].keepalive).toBe(true);
+    });
+
+    it('starts a batch sent after page hide even when every slot is busy', async () => {
+      const { transport } = createTransport({ concurrency: 1 });
+      sends.push(transport.send([item]));
+      await jest.advanceTimersByTimeAsync(0);
+
+      window.dispatchEvent(new Event('pagehide'));
+      sends.push(transport.send([item]));
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[1]![1].keepalive).toBe(true);
+    });
+
+    it('counts in-flight pagehide requests against the concurrency limit after a back-forward cache restore', async () => {
+      const { transport } = createTransport({ concurrency: 1 });
+      sends.push(transport.send([item]), transport.send([item]), transport.send([item]));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      window.dispatchEvent(new Event('pagehide'));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      const pageShowEvent = new Event('pageshow');
+      Object.defineProperty(pageShowEvent, 'persisted', { value: true });
+      window.dispatchEvent(pageShowEvent);
+      sends.push(transport.send([item]));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      resolvers.shift()!(response(202));
+      resolvers.shift()!(response(202));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      resolvers.shift()!(response(202));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+  });
+
   it('resumes retries after restoration from the back-forward cache', async () => {
     fetchMock.mockResolvedValueOnce(response(503)).mockResolvedValueOnce(response(202));
     const { transport } = createTransport();
