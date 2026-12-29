@@ -1,4 +1,5 @@
-import type { Context, TextMapGetter, TextMapPropagator, TextMapSetter } from '@opentelemetry/api';
+import { trace } from '@opentelemetry/api';
+import type { Context, Span, TextMapGetter, TextMapPropagator, TextMapSetter } from '@opentelemetry/api';
 
 /**
  * Wraps a propagator so that no trace context is written onto outgoing requests while Faro is not
@@ -16,7 +17,8 @@ import type { Context, TextMapGetter, TextMapPropagator, TextMapSetter } from '@
 export class FaroPausablePropagator implements TextMapPropagator {
   constructor(
     private readonly propagator: TextMapPropagator,
-    private readonly shouldOmitTraceContext: (context: Context) => boolean
+    private readonly shouldOmitTraceContext: (context: Context) => boolean,
+    private readonly onInject?: (span: Span) => void
   ) {}
 
   inject(context: Context, carrier: unknown, setter: TextMapSetter): void {
@@ -25,6 +27,10 @@ export class FaroPausablePropagator implements TextMapPropagator {
     }
 
     this.propagator.inject(context, carrier, setter);
+    const span = trace.getSpan(context);
+    if (span) {
+      this.onInject?.(span);
+    }
   }
 
   extract(context: Context, carrier: unknown, getter: TextMapGetter): Context {

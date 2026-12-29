@@ -6,6 +6,8 @@ export type SamplingOutcome = 'pending' | 'kept' | 'dropped';
 export interface SessionSamplingState {
   outcome: SamplingOutcome;
   replay?: SamplingOutcome;
+  /** Fractional probability used when this session was kept. */
+  probability?: number;
 }
 export type SessionCreatedReason = 'start' | 'resume' | 'rotate' | 'explicit';
 export interface CreatedSession {
@@ -28,6 +30,12 @@ export interface InternalMetas {
   notifySessionCreated: (session: CreatedSession, reason: SessionCreatedReason) => void;
   /** Returns the normalized sampling state for the current session, if it has one. */
   getSessionSamplingState: (sessionId: string) => SessionSamplingState | undefined;
+  /** Trace/span pairs that already carry this decision, including those propagated before a reload. */
+  sampledSpans?: {
+    add: (id: string) => void;
+    has: (id: string) => boolean;
+    persist: (id: string) => void;
+  };
   addSessionUpdateListener: (listener: (update: SessionMetaUpdate) => void) => void;
   removeSessionUpdateListener: (listener: (update: SessionMetaUpdate) => void) => void;
   notifySessionUpdate: (update: SessionMetaUpdate) => void;
@@ -89,11 +97,14 @@ export function getInternalMetas(metas: Metas): InternalMetas {
           return undefined;
         }
 
-        const { outcome, replay, kept } = sampling as Partial<SessionSamplingState> & { kept?: unknown };
+        const { outcome, replay, kept, probability } = sampling as Partial<SessionSamplingState> & { kept?: unknown };
         if (outcome === 'pending' || outcome === 'kept' || outcome === 'dropped') {
           return replay === 'pending' || replay === 'kept' || replay === 'dropped' ? { outcome, replay } : { outcome };
         }
         if (typeof kept === 'boolean') {
+          if (kept && typeof probability === 'number' && probability > 0 && probability < 1) {
+            return { outcome: 'kept', probability };
+          }
           return { outcome: kept ? 'kept' : 'dropped' };
         }
         return undefined;

@@ -237,6 +237,29 @@ const faro = initializeFaro({
 
 ### With session sampling below 100%
 
+For a session kept at a fractional rate, Faro records the effective probability from
+`sessionTracking.samplingRate` or the numeric result of `sessionTracking.sampler`. Faro draws
+a 32-bit integer, so the smallest positive probability is 1 in 2³². Resuming a session reuses its decision.
+Older stored sessions without a rate keep their original decision until a new session starts.
+
+When `TracingInstrumentation` starts a trace, a 10% rate adds `ot=th:e666` and an explicit randomness value
+(`rv`) to the W3C `tracestate` header and the exported span's `traceState`. A downstream sampler
+can use this [OpenTelemetry threshold](https://opentelemetry.io/docs/specs/otel/trace/tracestate-probability-sampling/)
+to count each sampled span as approximately ten. For cross-origin requests, allow `tracestate`
+alongside `traceparent` in the server's CORS configuration.
+
+When joining a trace, Faro keeps its explicit `rv` or uses the last seven bytes of its trace ID.
+Faro multiplies a sampled parent's probability by the session rate once per sampling decision.
+For example, a 50% parent and a 50% session give 25% (`th:c`). Child spans inherit that result.
+Faro saves the trace and span IDs it propagates with the session decision so that resuming the
+session after a reload also preserves the result. A different parent in the same trace or a new
+decision for a reused session ID gets the session rate applied separately.
+
+Faro checks the parent's `ot` fields even when it recognizes the span. It omits the threshold if
+the parent is unsampled, the fields are malformed or duplicated, the randomness falls below the
+threshold, or the updated threshold would exceed the trace state limits. A 100% session rate
+leaves incoming trace state unchanged.
+
 Session sampling is all or nothing per session. When a session is not part of the sample, Faro
 discards every signal it produces in the browser. The fetch and XMLHttpRequest instrumentations
 still add a `traceparent` header to outgoing requests, but that header carries the unsampled flag

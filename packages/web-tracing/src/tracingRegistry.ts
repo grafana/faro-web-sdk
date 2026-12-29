@@ -70,6 +70,7 @@ export interface TracingRegistration {
   readonly shouldDropLateWork?: () => boolean;
   readonly allowAuxiliarySpan?: (parentSpan: Span) => void;
   readonly onSpanDropped?: (span: Span) => void;
+  readonly onSpanPropagated?: (key: string) => void;
   readonly warn?: (message: string) => void;
   state: TracingRegistrationState;
 }
@@ -492,6 +493,7 @@ export function registerTracingRegistration(input: {
   shouldDropLateWork?: () => boolean;
   allowAuxiliarySpan?: (parentSpan: Span) => void;
   onSpanDropped?: (span: Span) => void;
+  onSpanPropagated?: (key: string) => void;
   warn?: (message: string) => void;
 }): TracingRegistration | undefined {
   const registry = getTracingRegistry();
@@ -511,6 +513,7 @@ export function registerTracingRegistration(input: {
     shouldDropLateWork: input.shouldDropLateWork,
     allowAuxiliarySpan: input.allowAuxiliarySpan,
     onSpanDropped: input.onSpanDropped,
+    onSpanPropagated: input.onSpanPropagated,
     warn: input.warn,
     state: 'active',
   };
