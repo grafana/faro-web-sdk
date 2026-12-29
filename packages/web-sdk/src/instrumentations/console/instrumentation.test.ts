@@ -113,6 +113,32 @@ describe('ConsoleInstrumentation', () => {
     );
   });
 
+  it('keeps null readable when console.error arguments are serialized', () => {
+    const mockTransport = new MockTransport();
+
+    initializeFaro(
+      makeCoreConfig(
+        mockConfig({
+          transports: [mockTransport],
+          instrumentations: [new ConsoleInstrumentation()],
+          consoleInstrumentation: {
+            serializeErrors: true,
+          },
+          unpatchedConsole: {
+            error: jest.fn(),
+          } as unknown as Console,
+        })
+      )!
+    );
+
+    console.error('user is', null);
+
+    expect(mockTransport.items).toHaveLength(1);
+    expect((mockTransport.items[0] as TransportItem<ExceptionEvent>)?.payload.value).toBe(
+      'console.error: user is null'
+    );
+  });
+
   it('Handles objects with circular references', () => {
     const mockTransport = new MockTransport();
 
