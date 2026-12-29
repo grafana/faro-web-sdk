@@ -1,5 +1,5 @@
 import type { APIEvent, ExceptionEvent } from '../api';
-import type { Config } from '../config';
+import { type Config, defaultBatchingConfig } from '../config';
 import { getInternalMetas } from '../internal';
 import type { InternalLogger } from '../internalLogger';
 import type { Metas } from '../metas';
@@ -19,6 +19,11 @@ export function initializeTransports(
   internalLogger.debug('Initializing transports');
 
   const transports: Transport[] = [];
+  // Keep at most one batch while waiting for the first transport. Removing
+  // transports later must not replay signals to a different destination.
+  let startupItems: TransportItem[] | undefined = config.transports.length === 0 ? [] : undefined;
+  const itemLimit = config.batching?.itemLimit ?? defaultBatchingConfig.itemLimit;
+  const startupLimit = Number.isFinite(itemLimit) ? itemLimit : defaultBatchingConfig.itemLimit;
   const changeListeners = new Set<() => void>();
   const onChange: NonNullable<Transports['onChange']> = (listener) => {
     changeListeners.add(listener);
@@ -65,6 +70,7 @@ export function initializeTransports(
     });
     if (changed) {
       notifyChange();
+      drainStartupItems();
     }
   };
 
@@ -139,13 +145,40 @@ export function initializeTransports(
     });
   }
 
+  const dispatch = (item: TransportItem) => {
+    batchExecutor?.addItem(item);
+    instantSend(item);
+  };
+
+  const drainStartupItems = () => {
+    if (!startupItems || config.paused || transports.length === 0) {
+      return;
+    }
+    const pending = startupItems;
+    startupItems = undefined;
+    for (const [index, item] of pending.entries()) {
+      try {
+        dispatch(item);
+      } catch (error) {
+        internalLogger.error('Error dispatching startup item', error);
+      }
+      if (config.paused) {
+        startupItems = pending.slice(index + 1);
+        return;
+      }
+    }
+    try {
+      batchExecutor?.flush();
+    } catch (error) {
+      internalLogger.error('Error flushing startup batch', error);
+    }
+  };
+
   // Send a signal to the appropriate transports
   //
   // 1. If SDK is paused, early return
-  // 2. If batching is not enabled send the signal to all transports
-  //    instantly.
-  // 3i. If batching is enabled, enqueue the signal
-  // 3ii. Send the signal instantly to all un-batched transports
+  // 2. Buffer signals until the first transport is registered.
+  // 3. Dispatch to batched and instant transports.
   const execute: Transports['execute'] = (item) => {
     if (config.paused || !getInternalMetas(metas).shouldCapture()) {
       return;
@@ -180,11 +213,15 @@ export function initializeTransports(
       if (config.paused) {
         return;
       }
-      if (config.batching?.enabled) {
-        batchExecutor?.addItem(nextItem);
+      if (startupItems) {
+        startupItems.push(nextItem);
+        if (startupItems.length > startupLimit) {
+          startupItems.shift();
+        }
+        return;
       }
 
-      instantSend(nextItem);
+      dispatch(nextItem);
     });
   };
 
@@ -233,6 +270,7 @@ export function initializeTransports(
     batchExecutor?.start();
 
     config.paused = false;
+    drainStartupItems();
   };
 
   return {

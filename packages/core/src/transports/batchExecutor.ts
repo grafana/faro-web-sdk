@@ -82,7 +82,7 @@ export class BatchExecutor {
     return Array.from(itemMap.values());
   }
 
-  private flush() {
+  flush(): void {
     if (this.paused || this.signalBuffer.length === 0) {
       return;
     }

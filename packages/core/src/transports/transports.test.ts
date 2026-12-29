@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import type { ExceptionEvent } from '../api';
+import { defaultBatchingConfig } from '../config';
 import { initializeFaro } from '../initialize';
 import { mockConfig } from '../testUtils';
 import { getCurrentTimestamp } from '../utils';
@@ -367,5 +368,168 @@ describe('transport change listeners', () => {
     transports.onChange!(listener);
     expect(() => transports.add(new MockTransport())).not.toThrow();
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('late transport registration', () => {
+  it('delivers startup events once through beforeSend to the first transports', () => {
+    const beforeSend = jest.fn((item: TransportItem) => item);
+    const { api, transports } = initializeFaro(mockConfig({ transports: [], beforeSend }));
+    api.pushEvent('startup');
+
+    const first = new MockSingleTransport();
+    const second = new MockTransport();
+    transports.add(first, second);
+    const later = new MockSingleTransport();
+    transports.add(later);
+
+    expect(first.sentItems.map((item) => item.payload)).toEqual([expect.objectContaining({ name: 'startup' })]);
+    expect(second.sentItems).toEqual(first.sentItems);
+    expect(later.sentItems).toHaveLength(0);
+    expect(beforeSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('flushes a partial startup batch with the timer disabled and respects beforeSend', () => {
+    const { api, transports } = initializeFaro(
+      mockConfig({
+        transports: [],
+        batching: { enabled: true, sendTimeout: 0 },
+        beforeSend: (item) => (item.type === TransportItemType.LOG ? null : item),
+      })
+    );
+    api.pushLog(['filtered']);
+    api.pushEvent('startup');
+    const transport = new MockTransport();
+    transports.add(transport);
+    expect(transport.sentItems.map((item) => item.payload)).toEqual([expect.objectContaining({ name: 'startup' })]);
+  });
+
+  it('keeps the latest batch across timeouts and waits for unpause before dispatch', () => {
+    jest.useFakeTimers();
+    try {
+      const { api, transports } = initializeFaro(
+        mockConfig({ transports: [], batching: { enabled: true, itemLimit: 2, sendTimeout: 10 } })
+      );
+      api.pushEvent('old');
+      api.pushEvent('first');
+      api.pushEvent('second');
+      jest.advanceTimersByTime(20);
+      transports.pause();
+      api.pushEvent('paused');
+      const transport = new MockTransport();
+      transports.add(transport);
+      expect(transport.sentItems).toHaveLength(0);
+
+      transports.unpause();
+      expect(transport.sentItems.map((item) => item.payload)).toEqual([
+        expect.objectContaining({ name: 'first' }),
+        expect.objectContaining({ name: 'second' }),
+      ]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('continues draining after a single transport throws', () => {
+    const { api, transports } = initializeFaro(
+      mockConfig({ transports: [], batching: { enabled: true, sendTimeout: 0 } })
+    );
+    api.pushEvent('first');
+    api.pushEvent('second');
+    api.pushEvent('third');
+    const single = new MockSingleTransport();
+    const batch = new MockTransport();
+    sendSingleMock.mockImplementationOnce(() => {
+      throw new Error('send failed');
+    });
+
+    expect(() => transports.add(single, batch)).not.toThrow();
+    expect(batch.sentItems.map((item) => item.payload)).toEqual([
+      expect.objectContaining({ name: 'first' }),
+      expect.objectContaining({ name: 'second' }),
+      expect.objectContaining({ name: 'third' }),
+    ]);
+    expect(single.sentItems).toEqual(batch.sentItems.slice(1));
+  });
+
+  it('continues draining after a beforeSend hook throws', () => {
+    const { api, transports } = initializeFaro(mockConfig({ transports: [] }));
+    transports.addBeforeSendHooks(
+      jest
+        .fn((item: TransportItem) => item)
+        .mockImplementationOnce(() => {
+          throw new Error('hook failed');
+        })
+    );
+    api.pushEvent('first');
+    api.pushEvent('second');
+    const transport = new MockSingleTransport();
+
+    expect(() => transports.add(transport)).not.toThrow();
+    expect(transport.sentItems.map((item) => item.payload)).toEqual([expect.objectContaining({ name: 'second' })]);
+  });
+
+  it('keeps a failed startup batch available for retry', () => {
+    jest.useFakeTimers();
+    try {
+      const { api, transports } = initializeFaro(
+        mockConfig({ transports: [], batching: { enabled: true, sendTimeout: 10 } })
+      );
+      api.pushEvent('first');
+      const transport = new MockTransport();
+      sendMock.mockImplementationOnce(() => {
+        throw new Error('batch failed');
+      });
+
+      expect(() => transports.add(transport)).not.toThrow();
+      expect(transport.sentItems).toHaveLength(0);
+      jest.advanceTimersByTime(10);
+      expect(transport.sentItems.map((item) => item.payload)).toEqual([expect.objectContaining({ name: 'first' })]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('resumes the remaining startup items when beforeSend pauses delivery', () => {
+    const { api, transports } = initializeFaro(
+      mockConfig({ transports: [], batching: { enabled: true, sendTimeout: 0 } })
+    );
+    transports.addBeforeSendHooks(
+      jest
+        .fn((item: TransportItem) => item)
+        .mockImplementationOnce((item) => {
+          transports.pause();
+          return item;
+        })
+    );
+    api.pushEvent('first');
+    api.pushEvent('second');
+    api.pushEvent('third');
+    const single = new MockSingleTransport();
+    const batch = new MockTransport();
+    transports.add(single, batch);
+    expect(single.sentItems).toHaveLength(1);
+    expect(batch.sentItems).toHaveLength(0);
+
+    transports.unpause();
+    expect(single.sentItems.map((item) => item.payload)).toEqual([
+      expect.objectContaining({ name: 'first' }),
+      expect.objectContaining({ name: 'second' }),
+      expect.objectContaining({ name: 'third' }),
+    ]);
+    expect(batch.sentItems).toEqual(single.sentItems);
+  });
+
+  it('uses the default startup limit for NaN', () => {
+    const { api, transports } = initializeFaro(
+      mockConfig({ transports: [], batching: { enabled: false, itemLimit: Number.NaN } })
+    );
+    for (let i = 0; i <= defaultBatchingConfig.itemLimit; i++) {
+      api.pushEvent(String(i));
+    }
+    const transport = new MockSingleTransport();
+    transports.add(transport);
+    expect(transport.sentItems).toHaveLength(defaultBatchingConfig.itemLimit);
+    expect(transport.sentItems[0]?.payload).toMatchObject({ name: '1' });
   });
 });
