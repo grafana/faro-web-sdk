@@ -451,6 +451,20 @@ import { diag, DiagConsoleLogger, DiagLogLevel } from '@opentelemetry/api';
 diag.setLogger(new DiagConsoleLogger(), DiagLogLevel.DEBUG);
 ```
 
+## Troubleshooting
+
+### Class constructor cannot be invoked without 'new'
+
+An error such as `Class constructor XMLHttpRequestInstrumentation cannot be invoked without 'new'`,
+thrown while a `TracingInstrumentation` initializes, comes from the way the application is compiled
+rather than from Faro. `@grafana/faro-web-tracing` extends OpenTelemetry classes, and both packages
+ship ES2015 output for CommonJS and ESM. A build step that downlevels the published code to ES5
+leaves the subclass unable to call its native parent constructor.
+
+Compile the application to ES2015 or later, or exclude `@grafana/faro-*` and `@opentelemetry/*` from
+the transpilation step. Older Create React App and Babel setups with an `es5` browserslist target are
+the usual cause.
+
 [grafana-alloy-collect]: http://host:12345/collect
 [grafana-alloy-receiver-config]: https://grafana.com/docs/alloy/latest/reference/components/faro.receiver/
 [grafana-alloy-setup]: https://grafana.com/docs/alloy/latest/get-started/
