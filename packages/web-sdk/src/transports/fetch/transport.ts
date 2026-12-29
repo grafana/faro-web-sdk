@@ -8,6 +8,7 @@ import {
   VERSION,
 } from '@grafana/faro-core';
 import type { Config, Patterns, PromiseBuffer, PromiseProducer, TransportItem } from '@grafana/faro-core';
+import { RequestOrder } from '@grafana/faro-core/internal';
 
 import { getSessionManagerByConfig } from '../../instrumentations/session/sessionManager';
 import { getUserSessionUpdater } from '../../instrumentations/session/sessionManager/sessionManagerUtils';
@@ -54,10 +55,12 @@ export class FetchTransport extends BaseTransport {
   private readonly defaultBufferAdd: PromiseBuffer<Response | void>['add'];
   private readonly customPromiseBuffer: PromiseBuffer<Response | void>;
   private pendingCustomSends = 0;
+  private waitingForwards = 0;
   private readonly getNow: () => number;
   private readonly requestTimeoutMs: number;
   private readonly compressionEnabled: boolean;
   private readonly deliveryQueue: ReliableDeliveryQueue;
+  private readonly requestOrder = new RequestOrder();
 
   constructor(private readonly options: FetchTransportOptions) {
     super();
@@ -98,15 +101,11 @@ export class FetchTransport extends BaseTransport {
     });
     this.defaultPromiseBuffer = {
       add: (producer) => {
-        // A replacement may wrap or asynchronously forward a producer through
-        // the original buffer. Keep that outer scheduling separate from the
-        // delivery workers it awaits, so a one-worker buffer cannot deadlock.
-        if (
-          this.promiseBuffer !== this.defaultPromiseBuffer ||
-          this.promiseBuffer.add !== this.defaultBufferAdd ||
-          this.pendingCustomSends > 0
-        ) {
-          return this.customPromiseBuffer.add(producer);
+        // A forwarded send already has a reservation. Give its wrapper a separate
+        // worker so it cannot deadlock waiting for the only delivery worker.
+        // Outside a send, direct tasks still consume delivery slots.
+        if (this.pendingCustomSends > 0) {
+          return this.forward(producer);
         }
         const reservation = this.deliveryQueue.reserve();
         if (!reservation) {
@@ -128,21 +127,61 @@ export class FetchTransport extends BaseTransport {
     }
   }
 
-  async send(items: TransportItem[]): Promise<void> {
-    const buffer = this.promiseBuffer;
-    if (buffer === this.defaultPromiseBuffer && buffer.add === this.defaultBufferAdd) {
-      await this.deliver(items);
+  waitForCapacity(): Promise<void> | undefined {
+    return (
+      this.deliveryQueue.waitForCapacity() ??
+      this.customPromiseBuffer.waitForCapacity?.() ??
+      this.promiseBuffer.waitForCapacity?.()
+    );
+  }
+
+  async send(items: TransportItem[], batch?: object): Promise<void> {
+    // A wrapper may defer calling add or starting the producer. Count the forward
+    // immediately and hold its slot until the outer buffer has released the task.
+    const reservation = this.deliveryQueue.reserve();
+    if (!reservation) {
+      this.logError('Permanent delivery failure', {
+        error: 'Reliable delivery queue is full',
+        attempts: 0,
+        elapsedTimeMs: 0,
+      });
       return;
     }
 
-    this.pendingCustomSends++;
+    const buffer = this.promiseBuffer;
+    const custom = buffer !== this.defaultPromiseBuffer || buffer.add !== this.defaultBufferAdd;
+    const deliver = () => this.deliver(reservation, items, batch);
+
     try {
-      await buffer.add(() => this.deliver(items));
+      if (custom) {
+        this.pendingCustomSends++;
+        await buffer.add(deliver);
+      } else {
+        await deliver();
+      }
     } catch (error) {
       this.logError('Permanent delivery failure', { error, attempts: 0, elapsedTimeMs: 0 });
     } finally {
-      this.pendingCustomSends--;
+      if (custom) {
+        this.pendingCustomSends--;
+      }
+      reservation.release();
     }
+  }
+
+  private forward(producer: PromiseProducer<Response | void>): PromiseLike<Response | void> {
+    // Direct tasks submitted through an async wrapper can reach the original
+    // buffer in the same turn as reserved sends. Only wait for as many forwards
+    // as we have outstanding reservations, leaving ordinary overflow bounded.
+    const ready = this.customPromiseBuffer.waitForCapacity?.();
+    if (ready && this.waitingForwards < this.pendingCustomSends) {
+      this.waitingForwards++;
+      return ready.then(() => {
+        this.waitingForwards--;
+        return this.forward(producer);
+      });
+    }
+    return this.customPromiseBuffer.add(producer);
   }
 
   private async runBufferedTask(
@@ -161,37 +200,21 @@ export class FetchTransport extends BaseTransport {
     }
   }
 
-  private async deliver(items: TransportItem[]): Promise<void> {
-    const reservation = this.deliveryQueue.reserve();
-    if (!reservation) {
-      this.logError('Permanent delivery failure', {
-        error: 'Reliable delivery queue is full',
-        attempts: 0,
-        elapsedTimeMs: 0,
-      });
-      return;
-    }
-
-    try {
-      const prepared = await this.prepareRequest(items);
-      const outcome = await reservation.deliver((attemptsRemaining, unloading) =>
-        this.performAttempt(prepared, attemptsRemaining, unloading)
+  private async deliver(reservation: DeliveryReservation, items: TransportItem[], batch?: object): Promise<void> {
+    const prepared = await this.requestOrder.waitForTurn(batch, this.prepareRequest(items));
+    const outcome = await reservation.deliver((attemptsRemaining, unloading) =>
+      this.performAttempt(prepared, attemptsRemaining, unloading)
+    );
+    if (outcome.kind === 'terminal') {
+      this.logError(
+        outcome.reason === 'retries-exhausted' ? 'Delivery retries exhausted' : 'Permanent delivery failure',
+        {
+          ...outcome.failure,
+          reason: outcome.reason,
+          attempts: outcome.attempts,
+          elapsedTimeMs: outcome.elapsedTimeMs,
+        }
       );
-      if (outcome.kind === 'terminal') {
-        this.logError(
-          outcome.reason === 'retries-exhausted' ? 'Delivery retries exhausted' : 'Permanent delivery failure',
-          {
-            ...outcome.failure,
-            reason: outcome.reason,
-            attempts: outcome.attempts,
-            elapsedTimeMs: outcome.elapsedTimeMs,
-          }
-        );
-      }
-    } catch (error) {
-      this.logError('Permanent delivery failure', { error, attempts: 0, elapsedTimeMs: 0 });
-    } finally {
-      reservation.release();
     }
   }
 

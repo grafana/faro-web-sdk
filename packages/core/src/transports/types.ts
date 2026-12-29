@@ -7,7 +7,7 @@ import type { TransportItemType } from './const';
 
 export type TransportItemPayload<P = APIEvent> = P;
 
-export type SendFn<P = APIEvent> = (items: Array<TransportItem<P>>) => void;
+export type SendFn<P = APIEvent> = (items: Array<TransportItem<P>>, batch?: object) => void;
 export type BeforeSendHook<P = APIEvent> = (item: TransportItem<P>) => TransportItem<P> | null;
 
 export interface TransportItem<P = APIEvent> {
@@ -17,7 +17,11 @@ export interface TransportItem<P = APIEvent> {
 }
 
 export interface Transport extends Extension {
-  send(items: TransportItem | TransportItem[]): void | Promise<void>;
+  /** Groups split from the same flush share an opaque batch identity. */
+  send(items: TransportItem | TransportItem[], batch?: object): void | Promise<void>;
+
+  /** While full, signal when the batch executor can try the next group again. */
+  waitForCapacity?(): Promise<void> | undefined;
 
   // returns URLs to be ignored by tracing, to not cause a feedback loop
   getIgnoreUrls(): Patterns;

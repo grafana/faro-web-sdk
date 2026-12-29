@@ -13,6 +13,7 @@
 - **web-sdk:** include bounded, privacy-conscious element paths in frustration events
 - **user-actions:** add configurable initial activity timeouts globally, through `startUserAction`, and with
   `data-faro-user-action-timeout` element overrides
+- **web-sdk:** add `sessionTracking.trackTabId` to identify events from each tab in a persistent session
 
 ### Bug Fixes
 
