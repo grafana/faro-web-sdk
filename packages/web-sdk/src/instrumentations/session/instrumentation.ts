@@ -14,9 +14,8 @@ import type { TransportItem } from '../..';
 import { registerLegacySampling } from './legacySampling';
 import { type PendingSessionChanges, PrerenderSession } from './prerenderSession';
 import { type FaroUserSession, getSessionManagerByConfig } from './sessionManager';
-import { PersistentSessionsManager } from './sessionManager/PersistentSessionsManager';
-import { createUserSessionObject, isUserSessionValid } from './sessionManager/sessionManagerUtils';
-import type { SessionManager } from './sessionManager/types';
+import { createUserSessionObject, isUserSessionValid, sessionContexts } from './sessionManager/sessionManagerUtils';
+import type { SessionStorage } from './sessionManager/sessionStorage';
 
 type LifecycleType = typeof EVENT_SESSION_RESUME | typeof EVENT_SESSION_START;
 
@@ -60,7 +59,7 @@ export class SessionInstrumentation extends BaseInstrumentation {
   }
 
   private createInitialSession(
-    SessionManager: SessionManager,
+    storage: SessionStorage,
     sessionsConfig: Required<Config>['sessionTracking'],
     pendingChanges?: PendingSessionChanges
   ): {
@@ -68,7 +67,7 @@ export class SessionInstrumentation extends BaseInstrumentation {
     lifecycleType: LifecycleType;
   } {
     const pendingSession = pendingChanges?.session;
-    let storedUserSession: FaroUserSession | null = SessionManager.fetchUserSession();
+    let storedUserSession: FaroUserSession | null = storage.fetchUserSession();
 
     if (sessionsConfig.persistent && sessionsConfig.maxSessionPersistenceTime && storedUserSession) {
       const now = dateNow();
@@ -76,7 +75,7 @@ export class SessionInstrumentation extends BaseInstrumentation {
         storedUserSession.lastActivity < now - sessionsConfig.maxSessionPersistenceTime;
 
       if (shouldClearPersistentSession) {
-        PersistentSessionsManager.removeUserSession();
+        storage.removeUserSession();
         storedUserSession = null;
       }
     }
@@ -229,11 +228,12 @@ export class SessionInstrumentation extends BaseInstrumentation {
 
       const sessionManager = new SessionManager(this);
       this.removeLegacySampling = registerLegacySampling(this);
+      sessionContexts.set(this.metas, { owner: this, storage: sessionManager.storage });
       this.isAdoptingSession = sessionManager.isAdopting;
       this.registerBeforeSendHook(sessionManager.recordActivity);
 
       const { initialSession, lifecycleType } = this.createInitialSession(
-        SessionManager,
+        sessionManager.storage,
         sessionTrackingConfig,
         pendingChanges
       );
@@ -242,7 +242,7 @@ export class SessionInstrumentation extends BaseInstrumentation {
         initialSession,
         lifecycleType === EVENT_SESSION_RESUME ? 'resume' : 'start'
       );
-      SessionManager.storeUserSession(initialSession);
+      sessionManager.storage.storeUserSession(initialSession);
 
       const initialSessionMeta = initialSession.sessionMeta;
 
@@ -269,6 +269,9 @@ export class SessionInstrumentation extends BaseInstrumentation {
   }
 
   destroy(): void {
+    if (sessionContexts.get(this.metas)?.owner === this) {
+      sessionContexts.delete(this.metas);
+    }
     this.removeLegacySampling?.();
     this.removeLegacySampling = undefined;
     // Keep pending API writes if this instance is readded before they are applied.

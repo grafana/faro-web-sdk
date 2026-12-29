@@ -2,6 +2,7 @@ import {
   BaseExtension,
   BaseTransport,
   createPromiseBuffer,
+  faro,
   genShortID,
   getTransportBody,
   noop,
@@ -9,8 +10,14 @@ import {
 } from '@grafana/faro-core';
 import type { Config, Patterns, PromiseBuffer, PromiseProducer, TransportItem } from '@grafana/faro-core';
 
-import { getSessionManagerByConfig } from '../../instrumentations/session/sessionManager';
-import { getUserSessionUpdater } from '../../instrumentations/session/sessionManager/sessionManagerUtils';
+import {
+  getUserSessionUpdater,
+  sessionContexts,
+} from '../../instrumentations/session/sessionManager/sessionManagerUtils';
+import {
+  createSessionStorage,
+  normalizeStorageNamespace,
+} from '../../instrumentations/session/sessionManager/sessionStorage';
 import { parseHttpDate } from '../../utils/httpDate';
 
 import { ReliableDeliveryQueue } from './deliveryQueue';
@@ -443,18 +450,24 @@ export class FetchTransport extends BaseTransport {
       return;
     }
 
-    const { fetchUserSession, storeUserSession } = getSessionManagerByConfig(sessionTrackingConfig);
+    const context = sessionContexts.get(this.metas);
+    // Only the global transport with default storage can fall back to the global SDK.
+    if (!context && (normalizeStorageNamespace(sessionTrackingConfig.storageNamespace) || this.metas !== faro.metas)) {
+      return;
+    }
+
+    const storage = context?.storage ?? createSessionStorage(!!sessionTrackingConfig.persistent);
 
     // A delayed response must not rotate a newer session, including one another
     // tab has already established in shared storage.
     const currentSessionId = this.metas.value.session?.id;
-    const storedSessionId = fetchUserSession()?.sessionId;
+    const storedSessionId = storage.fetchUserSession()?.sessionId;
     if (!requestSessionId || requestSessionId !== currentSessionId || requestSessionId !== storedSessionId) {
       logDebug('Ignoring stale or cross-tab session-invalid response; request session no longer current.');
       return;
     }
 
-    getUserSessionUpdater({ fetchUserSession, storeUserSession })({ forceSessionExtend: true });
+    getUserSessionUpdater(storage, context?.owner)({ forceSessionExtend: true });
     logDebug('Session expired; created new session.');
   }
 }

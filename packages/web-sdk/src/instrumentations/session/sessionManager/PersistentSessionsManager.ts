@@ -1,18 +1,20 @@
-import { faro, stringifyExternalJson } from '@grafana/faro-core';
+import { faro } from '@grafana/faro-core';
 import type { MetaSession } from '@grafana/faro-core';
 
-import { getItem, removeItem, setItem, webStorageType } from '../../../utils/webStorage';
-
-import { STORAGE_KEY, STORAGE_UPDATE_DELAY } from './sessionConstants';
+import { STORAGE_UPDATE_DELAY } from './sessionConstants';
 import {
   getSessionMetaUpdateHandler,
   getUserSessionActivityRecorder,
   getUserSessionUpdater,
 } from './sessionManagerUtils';
+import { createSessionStorage, type SessionStorage } from './sessionStorage';
 import type { FaroUserSession, SessionContext } from './types';
 
+const defaultStorage = createSessionStorage(true);
+
 export class PersistentSessionsManager {
-  private static storageTypeLocal = webStorageType.local;
+  readonly storage: SessionStorage;
+  recordActivity: (sessionId: string) => void;
   private updateUserSession: ReturnType<typeof getUserSessionUpdater>;
 
   // Set only for the synchronous span of an adopting setSession(); the session
@@ -31,10 +33,11 @@ export class PersistentSessionsManager {
   };
 
   constructor(private readonly context: SessionContext = faro) {
+    this.storage = createSessionStorage(true, context.config?.sessionTracking?.storageNamespace);
+    this.recordActivity = getUserSessionActivityRecorder({ ...this.storage, updateInterval: STORAGE_UPDATE_DELAY });
     this.updateUserSession = getUserSessionUpdater(
       {
-        fetchUserSession: PersistentSessionsManager.fetchUserSession,
-        storeUserSession: PersistentSessionsManager.storeUserSession,
+        ...this.storage,
         adoptSession: this.adoptSession,
         updateInterval: STORAGE_UPDATE_DELAY,
       },
@@ -45,31 +48,19 @@ export class PersistentSessionsManager {
   }
 
   static removeUserSession(): void {
-    removeItem(STORAGE_KEY, PersistentSessionsManager.storageTypeLocal);
+    defaultStorage.removeUserSession();
   }
 
   static storeUserSession(session: FaroUserSession): void {
-    setItem(STORAGE_KEY, stringifyExternalJson(session), PersistentSessionsManager.storageTypeLocal);
+    defaultStorage.storeUserSession(session);
   }
 
   static fetchUserSession(): FaroUserSession | null {
-    const storedSession = getItem(STORAGE_KEY, PersistentSessionsManager.storageTypeLocal);
-
-    if (storedSession) {
-      return JSON.parse(storedSession) as FaroUserSession;
-    }
-
-    return null;
+    return defaultStorage.fetchUserSession();
   }
 
   updateSession = ({ refreshActivity = true }: { refreshActivity?: boolean } = {}): void =>
     this.updateUserSession({ refreshActivity });
-
-  recordActivity: (sessionId: string) => void = getUserSessionActivityRecorder({
-    fetchUserSession: PersistentSessionsManager.fetchUserSession,
-    storeUserSession: PersistentSessionsManager.storeUserSession,
-    updateInterval: STORAGE_UPDATE_DELAY,
-  });
 
   private init(): void {
     document.addEventListener('visibilitychange', () => {
@@ -83,14 +74,6 @@ export class PersistentSessionsManager {
     });
 
     // Users can call the setSession() method, so we need to sync this with the local storage session
-    this.context.metas.addListener(
-      getSessionMetaUpdateHandler(
-        {
-          fetchUserSession: PersistentSessionsManager.fetchUserSession,
-          storeUserSession: PersistentSessionsManager.storeUserSession,
-        },
-        this.context
-      )
-    );
+    this.context.metas.addListener(getSessionMetaUpdateHandler(this.storage, this.context));
   }
 }

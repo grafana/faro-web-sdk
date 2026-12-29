@@ -11,6 +11,15 @@ See [quick start for web applications][quick-start].
 
 Alternatively, you can use the CDN version of the library. See [use cdn library][use-cdn] for details on how to do so.
 
+## Session storage
+
+Apps on the same origin share a session by default when they use the same storage in the same tab.
+To keep their sessions separate, give each app a stable name in `sessionTracking.storageNamespace`,
+for example `sessionTracking: { storageNamespace: 'shop' }`. Use the same name across routes in one app.
+Faro trims leading and trailing whitespace. Empty or whitespace-only names use the default key.
+This applies to both session storage and persistent local storage. Changing the name starts a separate
+session unless that namespace already has a valid session.
+
 ## Instrumentations
 
 - console - captures messages logged to `console` global object. Only `warn`, `info` and `error` levels by default.
