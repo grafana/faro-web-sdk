@@ -13,6 +13,7 @@
 - **web-sdk:** include bounded, privacy-conscious element paths in frustration events
 - **user-actions:** add configurable initial activity timeouts globally, through `startUserAction`, and with
   `data-faro-user-action-timeout` element overrides
+- **web-sdk:** include hard page loads in navigation events, with `sameDocument: false` and a load-end duration.
 
 ### Bug Fixes
 
