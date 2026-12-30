@@ -135,6 +135,8 @@ export class ReplayInstrumentation extends BaseInstrumentation {
     }
     if (document.visibilityState === 'hidden') {
       this.pauseRecordingInternal('hidden');
+    } else if (!this.isRecording) {
+      this.checkAndUpdateRecording(false);
     } else if (!this.isManuallyPaused) {
       this.resumeRecordingInternal('visibility change');
     }
@@ -295,6 +297,11 @@ export class ReplayInstrumentation extends BaseInstrumentation {
       // the listener call stack) and start the new session's recording deferred.
       this.logDebug('Session changed, restarting recording for the new session');
       this.stopRecording();
+    }
+
+    if (document.visibilityState === 'hidden') {
+      this.logDebug('Tab is hidden, recording starts when it is visible');
+      return;
     }
 
     if (deferStart) {

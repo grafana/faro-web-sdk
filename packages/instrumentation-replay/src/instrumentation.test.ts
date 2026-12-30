@@ -2062,6 +2062,54 @@ describe('ReplayInstrumentation', () => {
       expect(mockRecord).toHaveBeenCalledTimes(1);
     });
 
+    it('should not start recording in a hidden tab until it is visible', () => {
+      mockRecord.mockReturnValue(jest.fn());
+      visibilityState = 'hidden';
+
+      instrumentation = initSampled({ inactivityThresholdMs: 0 });
+      expect(mockRecord).not.toHaveBeenCalled();
+      expect(mockPushEvent).not.toHaveBeenCalled();
+
+      setVisibility('visible');
+      expect(mockRecord).toHaveBeenCalledTimes(1);
+      expect(mockPushEvent).toHaveBeenCalledTimes(1);
+      expect(mockPushEvent).toHaveBeenCalledWith('faro.session_recording.started', {
+        recording_id: expect.any(String),
+      });
+    });
+
+    it('should not record a session that starts while the tab is hidden until it is visible', async () => {
+      jest.useRealTimers();
+      const stopFn = jest.fn();
+      mockRecord.mockReturnValue(stopFn);
+
+      instrumentation = initSampled({ inactivityThresholdMs: 0 });
+      const firstRecordingId = instrumentation['recordingState']!.recordingId;
+      setVisibility('hidden');
+
+      mockGetSession.mockReturnValue({ id: 'next-session', attributes: { isSampled: 'true' } });
+      instrumentation['metasListener']();
+      await Promise.resolve();
+
+      expect(stopFn).toHaveBeenCalledTimes(1);
+      expect(mockRecord).toHaveBeenCalledTimes(1);
+      expect(instrumentation['isRecording']).toBe(false);
+
+      setVisibility('visible');
+      expect(mockRecord).toHaveBeenCalledTimes(2);
+      expect(instrumentation['recordingState']!.sessionId).toBe('next-session');
+      expect(instrumentation['recordingState']!.recordingId).not.toBe(firstRecordingId);
+    });
+
+    it('should not start recording an unsampled session when the tab is visible again', () => {
+      visibilityState = 'hidden';
+      instrumentation = initSampled({ inactivityThresholdMs: 0 });
+      mockGetSession.mockReturnValue({ id: 'test-session', attributes: { isSampled: 'false' } });
+
+      setVisibility('visible');
+      expect(mockRecord).not.toHaveBeenCalled();
+    });
+
     it('should remove the visibilitychange listener on destroy', () => {
       const removeSpy = jest.spyOn(document, 'removeEventListener');
 
