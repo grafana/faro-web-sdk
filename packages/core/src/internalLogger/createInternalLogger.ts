@@ -9,7 +9,7 @@ export function createInternalLogger(
   unpatchedConsole: UnpatchedConsole = defaultUnpatchedConsole,
   internalLoggerLevel: InternalLoggerLevel = defaultInternalLoggerLevel
 ): InternalLogger {
-  const internalLogger = defaultInternalLogger;
+  const internalLogger = { ...defaultInternalLogger };
 
   if (internalLoggerLevel > InternalLoggerLevel.OFF) {
     internalLogger.error =
