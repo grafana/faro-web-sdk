@@ -250,6 +250,80 @@ describe('OtlpHttpTransport', () => {
     }
   );
 
+  it.each([
+    {
+      limited: 'logs',
+      limitedItem: logTransportItem,
+      limitedUrl: 'www.example.com/v1/logs',
+      otherUrl: 'www.example.com/v1/traces',
+    },
+    {
+      limited: 'traces',
+      limitedItem: traceTransportItem,
+      limitedUrl: 'www.example.com/v1/traces',
+      otherUrl: 'www.example.com/v1/logs',
+    },
+  ])(
+    'will only back off the rate limited endpoint when a batch contains logs and traces: $limited',
+    async ({ limitedItem, limitedUrl, otherUrl }) => {
+      jest.useFakeTimers();
+
+      const transport = new OtlpHttpTransport({
+        logsURL: 'www.example.com/v1/logs',
+        tracesURL: 'www.example.com/v1/traces',
+        defaultRateLimitBackoffMs: 1000,
+      });
+
+      transport.internalLogger = mockInternalLogger;
+
+      fetch.mockImplementationOnce(() =>
+        Promise.resolve({
+          status: 429,
+          headers: {
+            get: () => '',
+          },
+          text: () => Promise.resolve(),
+        })
+      );
+
+      await transport.send([limitedItem]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenLastCalledWith(limitedUrl, expect.anything());
+
+      await transport.send([logTransportItem, traceTransportItem]);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenLastCalledWith(otherUrl, expect.anything());
+    }
+  );
+
+  it('logs the time until which it backs off', async () => {
+    jest.useFakeTimers();
+
+    const transport = new OtlpHttpTransport({
+      logsURL: 'www.example.com/v1/logs',
+      defaultRateLimitBackoffMs: 60_000,
+    });
+
+    const warn = jest.fn();
+    transport.internalLogger = { ...mockInternalLogger, warn };
+
+    fetch.mockImplementationOnce(() =>
+      Promise.resolve({
+        status: 429,
+        headers: {
+          get: () => '',
+        },
+        text: () => Promise.resolve(),
+      })
+    );
+
+    const backoffUntil = new Date(Date.now() + 60_000);
+    await transport.send([logTransportItem]);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0].join(' ')).toContain(`backing off until ${backoffUntil}`);
+  });
+
   it('sends batched items', () => {
     const transport = new OtlpHttpTransport({
       logsURL: 'https://www.example.com/v1/logs',
