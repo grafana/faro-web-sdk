@@ -24,6 +24,7 @@
 - **web-sdk:** prevent duplicate sessions when Chrome activates a prerendered page
 - **core:** send telemetry that other listeners queue while the page is being hidden, such as spans that tracing
   exports when the page unloads
+- **transport-otlp-http:** keep sending traces while the logs endpoint is rate limited, and log the correct backoff time
 
 ## [2.18.0](https://github.com/grafana/faro-web-sdk/compare/v2.17.0...v2.18.0) (2026-12-17)
 
