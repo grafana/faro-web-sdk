@@ -83,7 +83,8 @@ export class OtlpHttpTransport extends BaseTransport {
 
         if (disabledUntil && disabledUntil > new Date(Date.now())) {
           this.logWarn(`Dropping transport item due to too many requests. Backoff until ${disabledUntil}`);
-          return undefined;
+          // Logs and traces back off independently, so keep going with the other signal.
+          continue;
         }
 
         const body = JSON.stringify({ [key]: value });
@@ -114,8 +115,9 @@ export class OtlpHttpTransport extends BaseTransport {
           })
             .then((response) => {
               if (response.status === TOO_MANY_REQUESTS) {
-                updateDisabledUntil(this.getRetryAfterDate(response));
-                this.logWarn(`Too many requests, backing off until ${disabledUntil}`);
+                const retryAfterDate = this.getRetryAfterDate(response);
+                updateDisabledUntil(retryAfterDate);
+                this.logWarn(`Too many requests, backing off until ${retryAfterDate}`);
               }
 
               // read the body so the connection can be closed
