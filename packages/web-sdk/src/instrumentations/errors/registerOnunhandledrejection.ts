@@ -12,16 +12,17 @@ export function registerOnunhandledrejection(api: API): void {
   const handler = (evt: ExtendedPromiseRejectionEvent) => {
     let error = evt;
 
-    if (error.reason) {
+    // A promise can be rejected with any value, so check if a reason exists and not if it is truthy.
+    if (evt.detail?.reason !== undefined) {
+      error = evt.detail.reason;
+    } else if ('reason' in evt) {
       error = evt.reason;
-    } else if (evt.detail?.reason) {
-      error = evt.detail?.reason;
     }
 
     let value: string | undefined;
     let type: string | undefined;
     let stackFrames: ExceptionStackFrame[] = [];
-    if (isPrimitive(error)) {
+    if (error == null || isPrimitive(error)) {
       value = `${primitiveUnhandledValue} ${String(error)}`;
       type = primitiveUnhandledType;
     } else {
