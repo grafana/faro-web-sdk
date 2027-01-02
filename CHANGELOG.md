@@ -24,6 +24,7 @@
 - **web-sdk:** prevent duplicate sessions when Chrome activates a prerendered page
 - **core:** send telemetry that other listeners queue while the page is being hidden, such as spans that tracing
   exports when the page unloads
+- **web-sdk:** report the value of promises rejected with `undefined`, `null`, `false`, `0` or an empty string
 
 ## [2.18.0](https://github.com/grafana/faro-web-sdk/compare/v2.17.0...v2.18.0) (2026-12-17)
 
